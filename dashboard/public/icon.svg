@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 主背景渐变：深紫到靛蓝 -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#7C3AED"/>
+      <stop offset="100%" style="stop-color:#2563EB"/>
+    </linearGradient>
+    <!-- 书本渐变 -->
+    <linearGradient id="bookGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" style="stop-color:#FFFFFF;stop-opacity:0.95"/>
+      <stop offset="100%" style="stop-color:#E0E7FF;stop-opacity:0.85"/>
+    </linearGradient>
+    <!-- 趋势线发光效果 -->
+    <filter id="glow">
+      <feGaussianBlur stdDeviation="4" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <!-- 脉搏点发光 -->
+    <filter id="dotGlow">
+      <feGaussianBlur stdDeviation="6" result="coloredBlur"/>
+      <feMerge>
+        <feMergeNode in="coloredBlur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- 圆角正方形背景 -->
+  <rect width="512" height="512" rx="96" ry="96" fill="url(#bg)"/>
+
+  <!-- 微妙的装饰光晕 -->
+  <circle cx="380" cy="130" r="120" fill="white" opacity="0.06"/>
+  <circle cx="140" cy="400" r="80" fill="white" opacity="0.04"/>
+
+  <!-- 翻开的书本 - 左半页 -->
+  <path d="M256 160 L256 380 Q210 365 130 365 L130 145 Q210 145 256 160 Z"
+        fill="url(#bookGrad)" opacity="0.9"/>
+  <!-- 翻开的书本 - 右半页 -->
+  <path d="M256 160 L256 380 Q302 365 382 365 L382 145 Q302 145 256 160 Z"
+        fill="url(#bookGrad)" opacity="0.85"/>
+
+  <!-- 书本中缝阴影 -->
+  <line x1="256" y1="155" x2="256" y2="385" stroke="#7C3AED" stroke-width="2" opacity="0.3"/>
+
+  <!-- 书页上的文字线条（左页） -->
+  <line x1="160" y1="195" x2="240" y2="195" stroke="#7C3AED" stroke-width="2.5" opacity="0.2" stroke-linecap="round"/>
+  <line x1="155" y1="215" x2="235" y2="215" stroke="#7C3AED" stroke-width="2.5" opacity="0.15" stroke-linecap="round"/>
+  <line x1="150" y1="235" x2="230" y2="235" stroke="#7C3AED" stroke-width="2.5" opacity="0.15" stroke-linecap="round"/>
+  <line x1="148" y1="255" x2="228" y2="255" stroke="#7C3AED" stroke-width="2.5" opacity="0.12" stroke-linecap="round"/>
+
+  <!-- 书页上的文字线条（右页） -->
+  <line x1="272" y1="195" x2="355" y2="195" stroke="#2563EB" stroke-width="2.5" opacity="0.2" stroke-linecap="round"/>
+  <line x1="275" y1="215" x2="358" y2="215" stroke="#2563EB" stroke-width="2.5" opacity="0.15" stroke-linecap="round"/>
+  <line x1="278" y1="235" x2="360" y2="235" stroke="#2563EB" stroke-width="2.5" opacity="0.15" stroke-linecap="round"/>
+  <line x1="280" y1="255" x2="362" y2="255" stroke="#2563EB" stroke-width="2.5" opacity="0.12" stroke-linecap="round"/>
+
+  <!-- 趋势上升线（穿过书本）- 代表热度监控 -->
+  <polyline
+    points="120,340 180,310 230,325 280,280 330,250 370,190 400,150"
+    fill="none"
+    stroke="#FCD34D"
+    stroke-width="5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    filter="url(#glow)"
+    opacity="0.95"
+  />
+
+  <!-- 趋势线末端的发光圆点 -->
+  <circle cx="400" cy="150" r="8" fill="#FCD34D" filter="url(#dotGlow)" opacity="0.95"/>
+
+  <!-- 小星星装饰（代表 Hit） -->
+  <polygon points="400,105 404,117 417,117 407,125 410,137 400,130 390,137 393,125 383,117 396,117"
+           fill="#FCD34D" opacity="0.7"/>
+</svg>

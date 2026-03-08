@@ -1,0 +1,557 @@
+"""
+GoodNovel 爬虫 (API 增强版)
+支持三种数据来源：
+  1. Novels 分类 (通过内部 API: /hwyc/home/book/search)
+  2. Short Stories 分类 (通过内部 API: /hwyc/home/book/search)
+  3. Rankings 榜单 (通过 Playwright 抓取，保留 1:1 排名)
+
+特点：
+- 使用 API 抓取列表，速度提升 10 倍
+- 保存原始 Book ID 到 external_id 字段
+- 还原 1:1 榜单排名 (rank_order)
+"""
+
+import asyncio
+import logging
+import re
+import sys
+import os
+import json
+from datetime import datetime
+from playwright.async_api import async_playwright
+import httpx
+
+sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from crawler.utils.db import Database
+from crawler.utils.tag_matcher import TagMatcher
+from crawler.utils.stealth_utils import StealthUtils, CookieManager
+from crawler.config import GOODNOVEL_CONFIG
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
+
+# 信号量限制并发详情页爬取
+DETAIL_PAGE_SEMAPHORE = asyncio.Semaphore(3)
+
+# 配置
+MAX_CONCURRENT = GOODNOVEL_CONFIG.get("concurrency", 3)
+MAX_PAGES = GOODNOVEL_CONFIG.get("max_pages", 10)
+API_URL = "https://www.goodnovel.com/hwyc/home/book/search"
+
+
+def _parse_number(s) -> int:
+    """将 '1.2M' / '450' / 123 统一转换为整数"""
+    if s is None: return 0
+    if isinstance(s, (int, float)): return int(s)
+    s = str(s).upper().replace(',', '')
+    try:
+        if 'M' in s:
+            return int(float(s.replace('M', '')) * 1_000_000)
+        elif 'K' in s:
+            return int(float(s.replace('K', '')) * 1_000)
+        else:
+            return int(float(re.sub(r'[^0-9.]', '', s) or 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+class GoodNovelCrawler:
+    def __init__(self):
+        self.browser = None
+        self.context = None
+        self.cookies_str = ""
+        self.headers = {
+            "Content-Type": "application/json;charset=UTF-8",
+            "currentlanguage": "en",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            "Origin": "https://www.goodnovel.com",
+            "Referer": "https://www.goodnovel.com/"
+        }
+
+    async def _init_browser_and_cookies(self):
+        """启动浏览器获取必要 Cookies"""
+        logger.info("🔧 正在启动 Playwright...")
+        pw = await async_playwright().start()
+        logger.info("✅ Playwright 已启动")
+        
+        headless = os.getenv("CRAWLER_HEADLESS", "true").lower() != "false"
+        logger.info(f"🔧 正在启动浏览器... (headless={headless})")
+        self.browser = await pw.chromium.launch(
+            headless=headless,
+            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"]
+        )
+        logger.info("✅ Chromium 浏览器已启动")
+        
+        # setup_stealth_context returns (browser, context)
+        logger.info("🔧 正在创建 Stealth 上下文...")
+        _, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
+        logger.info("✅ GoodNovel 浏览器已启动")
+        
+        # 访问一次主页获取 Cookies
+        page = await self.context.new_page()
+        logger.info("正在获取 GoodNovel 会话 Cookies...")
+        
+        # 尝试最多 3 次获取页面（处理网络不稳定情况）
+        for attempt in range(1, 4):
+            try:
+                # 使用 load 或 domcontentloaded 避免持久化连接导致的超时
+                # （GoodNovel 有 WebSocket 等持久化连接）
+                await page.goto("https://www.goodnovel.com/", wait_until="load", timeout=20000)
+                await StealthUtils.human_like_delay(2000, 3000)
+                logger.info("✅ 主页加载成功")
+                break
+            except Exception as e:
+                if attempt < 3:
+                    logger.warning(f"⚠️ 尝试 {attempt}/3 - 主页加载失败: {str(e)[:80]}，2秒后重试...")
+                    await asyncio.sleep(2)
+                else:
+                    logger.warning(f"⚠️ 主页加载全部失败，但继续获取 Cookies（可能已有旧 Cookies 在浏览器）")
+                    await asyncio.sleep(2)
+        
+        cookies = await self.context.cookies()
+        self.cookies_str = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
+        self.headers["Cookie"] = self.cookies_str
+        logger.info("✅ Cookies 获取成功")
+        await page.close()
+
+    async def run(self):
+        await self._init_browser_and_cookies()
+        try:
+            # 1. API 抓取 (Novels & Short Stories)
+            await self._run_category_api_tasks()
+            
+            # 2. Playwright 抓取 (Rankings，为了 1:1 排名)
+            await self._run_ranking_tasks()
+            
+            # 3. 等待所有后台详情页爬取任务完成
+            await asyncio.sleep(2)
+            pending = asyncio.all_tasks()
+            if len(pending) > 1:  # 排除主任务本身
+                logger.info(f"等待 {len(pending)-1} 个后台详情页爬取任务完成...")
+                await asyncio.gather(*pending, return_exceptions=True)
+            
+            logger.info("✅ GoodNovel 爬虫任务全部完成")
+        finally:
+            if self.browser:
+                await self.browser.close()
+
+    async def _run_category_api_tasks(self):
+        """使用 API 抓取两个板块的分类 (Novels & Short Stories)"""
+        CATEGORIES = GOODNOVEL_CONFIG.get("categories", {})
+        
+        # 抓取 Novels 和 Short Stories (API版)
+        for section_name in ["novels", "short_stories"]:
+            if section_name not in CATEGORIES:
+                continue
+                
+            genre_links = CATEGORIES[section_name]
+            for genre_name, base_url in genre_links.items():
+                # 提取 API 资源路径 (例如 Romance-novels)
+                genre_resource = base_url.split('/')[-1]
+                
+                # 构造展示名称 (匹配前端 constants.js)
+                section_map = {
+                    "novels": "Novels",
+                    "short_stories": "Short Stories"
+                }
+                display_section = section_map.get(section_name, section_name.title())
+                
+                await self._scrape_via_api(genre_name, genre_resource, display_section)
+
+    async def _scrape_via_api(self, category_name: str, genre: str, section: str):
+        """通过 API 循环抓取前 N 页并入库"""
+        # 针对每个分类，我们抓取多种排序 (同官方展示)
+        sort_types = ["POPULAR", "RECOMMENDATION", "UPDATED"]
+        
+        async with httpx.AsyncClient(headers=self.headers, timeout=30.0) as client:
+            for sort in sort_types:
+                logger.info(f"🚀 [API] 正在抓取 {section}/{category_name} - {sort} 排行 (前 {MAX_PAGES} 页)...")
+                total_books = 0
+                
+                for page_no in range(1, MAX_PAGES + 1):
+                    payload = {
+                        "pageNo": page_no,
+                        "pageSize": 20,
+                        "genreResourceUrl": genre,
+                        "popular": sort,
+                        "language": "ENGLISH"
+                    }
+                    try:
+                        resp = await client.post(API_URL, json=payload)
+                        if resp.status_code != 200:
+                            logger.error(f"❌ API 请求失败 ({resp.status_code}): {genre}")
+                            break
+                        
+                        data = resp.json()
+                        records = data.get("data", {}).get("content", {}).get("records", [])
+                        
+                        # 如果某个排序第一页就无数据，跳过该排序
+                        if page_no == 1 and not records:
+                            logger.info(f"  - {sort} 排行: 此排序无数据，跳过")
+                            break
+                        
+                        if not records:
+                            logger.info(f"  - {sort} 排行第 {page_no} 页: 无数据，停止抓取")
+                            break
+                        
+                        await self._process_api_records(records, category_name, section, sort)
+                        total_books += len(records)
+                        logger.info(f"  - {sort} 排行第 {page_no} 页: 处理了 {len(records)} 本书")
+                        
+                        if len(records) < 20: 
+                            logger.info(f"  - {sort} 排行: 末页达到，停止抓取")
+                            break
+                        
+                        await asyncio.sleep(1) # 简单频率限制
+                        
+                    except Exception as e:
+                        logger.error(f"❌ API 抓取异常: {e}")
+                        break
+                
+                if total_books > 0:
+                    logger.info(f"  ✅ {sort} 排行: 共处理 {total_books} 本书")
+
+    async def _process_api_records(self, records, category, section, sort):
+        """将 API 返回的记录转换为数据库格式并入库"""
+        batch = []
+        book_urls = []  # 用于后续详情页爬取
+        
+        for r in records:
+            # 基础字段
+            book_id = str(r.get("bookId", ""))
+            book_name = r.get("bookName", "")
+            # 生成详情页链接 (GoodNovel 格式: /book/Title_BookID)
+            safe_title = re.sub(r'[^a-zA-Z0-9]+', '-', book_name).strip('-')
+            book_url = f"https://www.goodnovel.com/book/{safe_title}_{book_id}"
+            
+            # 评分处理 (0-10 -> 0-5)
+            rating_raw = float(r.get("ratings", 0) or 0)
+            rating = round(min(max(rating_raw, 0), 10) / 2, 1)
+
+            # 标签
+            tags = r.get("labels", []) or []
+            
+            book_data = {
+                "platform":        "goodnovel",
+                "external_id":     book_id,
+                "category":        f"{section}-{category}",
+                "title":           book_name,
+                "author":          r.get("pseudonym", ""),
+                "cover_url":       r.get("cover", ""),
+                "book_url":        book_url,
+                "reads":           _parse_number(r.get("viewCountDisplay", 0)),
+                "chapters":        int(r.get("chapterCount", 0) or 0),
+                "rating":          rating,
+                "review_count":    0, # 搜索接口通常不返回评论数，详情页才有
+                "description":     r.get("introduction", ""),
+                "original_tags":   tags,
+                "standard_tags":   TagMatcher.match([book_name, r.get("introduction", "")] + tags),
+                "is_completed":    r.get("bookStatus") == 1,
+                "status":          "Completed" if r.get("bookStatus") == 1 else "Ongoing",
+                "rank_order":      0, # 分类页不计排名
+                "publication_date": r.get("ctime", "").split(' ')[0] if r.get("ctime") else None
+            }
+            batch.append(book_data)
+            book_urls.append(book_url)
+            
+        if batch:
+            # 先入库基础数据
+            Database.bulk_upsert_books(batch)
+            # 异步爬取详情页补充评论和标签（仅对热门书籍的前5本）
+            for book_url in book_urls[:5]:
+                asyncio.create_task(self._fetch_and_update_details(book_url))
+
+    def _delete_old_rankings(self):
+        """删除所有旧的 GoodNovel 榜单数据（覆盖更新）"""
+        try:
+            with Database.get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    # 删除所有 goodnovel 平台的 Rankings- 前缀分类数据 (与 Dreame 逻辑一致，更稳健)
+                    cur.execute(
+                        "DELETE FROM books WHERE platform = %s AND category LIKE %s",
+                        ("goodnovel", "Rankings-%")
+                    )
+                    logger.info(f"  ✅ 已清除旧的 GoodNovel 榜单数据 (Rankings-*)")
+        except Exception as e:
+            logger.warning(f"  ⚠️ 清除旧数据失败: {str(e)[:60]}")
+
+    async def _run_ranking_tasks(self):
+        """抓取榜单 (为了 1:1 排名数据)"""
+        CATEGORIES = GOODNOVEL_CONFIG.get("categories", {})
+        if "rankings" not in CATEGORIES:
+            return
+        
+        logger.info("🏆 开始清除旧榜单数据，为覆盖更新做准备...")
+        
+        # 先清除所有旧的 ranking 数据（覆盖更新策略）
+        self._delete_old_rankings()
+        
+        logger.info("✅ 旧榜单数据已清除，现在开始抓取新数据...")
+        for ranking_name, url in CATEGORIES["rankings"].items():
+            await self._scrape_ranking_via_page(ranking_name, url)
+
+    async def _scrape_ranking_via_page(self, ranking_name: str, url: str):
+        """使用 Playwright 抓取榜单页并提取排名"""
+        page = await self.context.new_page()
+        try:
+            logger.info(f"🏆 [Ranking] 正在抓取榜单: {ranking_name}...")
+            # 使用 domcontentloaded 避免网络超时（某些页面有持久化连接）
+            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            await StealthUtils.human_like_delay(2000, 3000)
+            
+            # 滚动加载更多
+            for _ in range(3):
+                await page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
+                await asyncio.sleep(1)
+
+            books_data = await page.evaluate("""() => {
+                const results = [];
+                
+                // 尝试多种选择器策略找到书籍元素
+                let items = [];
+                
+                // 策略1：查找所有包含 /book/ 链接的容器
+                const bookLinks = document.querySelectorAll('a[href*="/book/"]');
+                const seenUrls = new Set();
+                
+                bookLinks.forEach((linkEl, index) => {
+                    const href = linkEl.href;
+                    if (seenUrls.has(href)) return;  // 避免重复
+                    seenUrls.add(href);
+                    
+                    // 获取最近的父容器（通常包含整个书籍信息）
+                    let container = linkEl.closest('[class*="item"], [class*="Item"], [class*="card"], [class*="Card"], .book, li, .list-item');
+                    if (!container) {
+                        container = linkEl.parentElement?.parentElement;
+                    }
+                    
+                    if (container) {
+                        items.push({ container: container, linkEl: linkEl });
+                    }
+                });
+                
+                // 从容器中提取数据
+                items.forEach((item, index) => {
+                    const { container, linkEl } = item;
+                    
+                    // 提取标题
+                    let titleEl = container.querySelector('h3, h4, h2, .title, [class*="title"]');
+                    if (!titleEl && linkEl.textContent) {
+                        // 如果找不到标题元素，用链接文本
+                        titleEl = { innerText: linkEl.textContent.trim() };
+                    }
+                    
+                    const title = titleEl?.innerText?.trim() || '';
+                    if (!title) return;  // 没有标题就跳过
+                    
+                    // 提取作者
+                    const authorEl = container.querySelector('.author, [class*="author"], [class*="pen-name"]');
+                    const author = authorEl?.innerText?.trim() || '';
+                    
+                    // 提取阅读量
+                    const readsEl = Array.from(container.querySelectorAll('span')).find(el => 
+                        el.textContent.match(/\\d+([KMB])?\\s*(views?|reads?)/i)
+                    );
+                    const reads_str = readsEl?.innerText?.trim() || '0';
+                    
+                    // 提取评分
+                    const scoreEl = Array.from(container.querySelectorAll('span')).find(el => 
+                        el.textContent.match(/\\d+\\.?\\d*\\s*(rating|score)/i)
+                    );
+                    const rating_str = scoreEl?.innerText?.trim() || '0';
+                    
+                    // 提取封面
+                    const coverEl = container.querySelector('img');
+                    const cover_url = coverEl?.src || '';
+                    
+                    // 提取 bookId
+                    const match = linkEl.href.match(/_(\\d+)(?:\\/|$)/);
+                    const external_id = match ? match[1] : '';
+                    
+                    if (external_id && linkEl.href) {
+                        results.push({
+                            rank: index + 1,
+                            title: title,
+                            book_url: linkEl.href,
+                            external_id: external_id,
+                            author: author,
+                            cover_url: cover_url,
+                            reads_str: reads_str,
+                            rating_str: rating_str
+                        });
+                    }
+                });
+                
+                return results;
+            }""")
+            
+            if not books_data: 
+                logger.warning(f"⚠️ 榜单 {ranking_name} 未发现数据，可能页面结构已变更")
+                return
+
+            logger.info(f"  - 榜单 {ranking_name}: 找到 {len(books_data)} 本书")
+            
+            records = []
+            for b in books_data:
+                rating_raw = float(re.sub(r'[^0-9.]', '', b["rating_str"]) or 0)
+                rating = round(min(max(rating_raw, 0), 10) / 2, 1)
+
+                records.append({
+                    "platform":        "goodnovel",
+                    "external_id":     b["external_id"],
+                    "category":        f"Rankings-{ranking_name}",
+                    "title":           b["title"],
+                    "author":          b["author"],
+                    "cover_url":       b["cover_url"],
+                    "book_url":        b["book_url"],
+                    "reads":           _parse_number(b["reads_str"]),
+                    "chapters":        0, # 列表页可能没有
+                    "rating":          rating,
+                    "review_count":    0,
+                    "description":     "",
+                    "original_tags":   [],
+                    "standard_tags":   TagMatcher.match([b["title"]]),
+                    "rank_order":      b["rank"],
+                    "status":          "ranking"
+                })
+            
+            if records:
+                Database.bulk_upsert_books(records)
+                logger.info(f"  - 成功保存 {len(records)} 本榜单书籍")
+                # 异步爬取榜单TOP书籍的详情页（仅爬TOP3）
+                for r in records[:3]:
+                    asyncio.create_task(self._fetch_and_update_details(r["book_url"]))
+
+        except Exception as e:
+            logger.error(f"❌ 抓取榜单 {ranking_name} 失败: {e}")
+        finally:
+            await page.close()
+
+    async def _fetch_and_update_details(self, book_url: str):
+        """爬取书籍详情页，提取评论数和标签，更新数据库"""
+        async with DETAIL_PAGE_SEMAPHORE:  # 限制并发
+            page = None
+            try:
+                await StealthUtils.human_like_delay(1000, 2000)
+                page = await self.context.new_page()
+                # 增加超时至 25 秒，GoodNovel 详情页加载较慢
+                await page.goto(book_url, wait_until="domcontentloaded", timeout=25000)
+                await asyncio.sleep(1)  # 等待页面完全加载
+                
+                # 提取数据
+                review_count, tags = await self._extract_details_from_page(page)
+                
+                # 更新数据库（在线程池中执行同步操作，避免异步冲突）
+                if review_count > 0 or tags:
+                    book_id = re.search(r'_(\d+)/?$', book_url)
+                    if book_id:
+                        book_id = book_id.group(1)
+                        # 在线程池中运行数据库操作
+                        await asyncio.to_thread(
+                            self._update_book_details_sync,
+                            book_id, review_count, tags
+                        )
+                        logger.info(f"  💾 详情页更新成功: reviews={review_count}, tags={len(tags)}")
+                
+            except asyncio.TimeoutError:
+                logger.warning(f"  ⏱️ 详情页加载超时（25秒）: {book_url[-60:]}")
+            except Exception as e:
+                logger.warning(f"  ⚠️ 详情页爬取失败: {book_url[-60:]} - {str(e)[:50]}")
+            finally:
+                if page:
+                    try:
+                        await page.close()
+                    except Exception:
+                        pass  # 页面可能已关闭
+
+    def _update_book_details_sync(self, book_id: str, review_count: int, tags: list):
+        """同步方式更新数据库（在线程池中执行）"""
+        try:
+            with Database.get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    if review_count > 0:
+                        cur.execute(
+                            "UPDATE books SET review_count = %s WHERE platform = %s AND external_id = %s",
+                            (review_count, "goodnovel", book_id)
+                        )
+                    if tags:
+                        # 合并标签
+                        cur.execute(
+                            "SELECT original_tags FROM books WHERE platform = %s AND external_id = %s",
+                            ("goodnovel", book_id)
+                        )
+                        result = cur.fetchone()
+                        existing_tags = result[0] or [] if result else []
+                        # 去重合并
+                        merged_tags = list(dict.fromkeys(existing_tags + tags))
+                        
+                        cur.execute(
+                            "UPDATE books SET original_tags = %s WHERE platform = %s AND external_id = %s",
+                            (merged_tags, "goodnovel", book_id)
+                        )
+        except Exception as e:
+            logger.error(f"数据库更新失败: {str(e)[:50]}")
+
+    async def _extract_details_from_page(self, page):
+        """从详情页提取评论数和标签"""
+        try:
+            details = await page.evaluate("""() => {
+                const result = {
+                    review_count: 0,
+                    tags: []
+                };
+                
+                // 1. 提取评论数 - 查找包含 "reviews" 的 span
+                const reviewSpans = Array.from(document.querySelectorAll('span')).filter(el => 
+                    el.textContent.toLowerCase().includes('reviews') || 
+                    el.textContent.toLowerCase().includes('review')
+                );
+                
+                for (const span of reviewSpans) {
+                    const text = span.textContent.trim();
+                    const match = text.match(/(\\d+[.,]?\\d*[KM]?)\\s*reviews?/i);
+                    if (match) {
+                        const numStr = match[1].replace(',', '').toUpperCase();
+                        let num = 0;
+                        if (numStr.includes('K')) {
+                            num = parseInt(numStr.replace('K', '')) * 1000;
+                        } else if (numStr.includes('M')) {
+                            num = parseInt(numStr.replace('M', '')) * 1000000;
+                        } else {
+                            num = parseInt(numStr);
+                        }
+                        if (num > result.review_count) result.review_count = num;
+                    }
+                }
+                
+                // 2. 提取标签 - 查找 Synopsis 部分下的标签
+                const bidTitDiv = document.querySelector('div.bid_tit');
+                if (bidTitDiv) {
+                    const h3s = bidTitDiv.querySelectorAll('h3');
+                    for (const h3 of h3s) {
+                        const a = h3.querySelector('a.fs_u');
+                        if (a) {
+                            const tagText = a.textContent.trim();
+                            if (tagText && !tagText.includes('undefined')) {
+                                result.tags.push(tagText);
+                            }
+                        }
+                    }
+                }
+                
+                return result;
+            }""")
+            
+            return details.get("review_count", 0), details.get("tags", [])
+        except Exception as e:
+            logger.warning(f"  ❌ 页面 JS 执行失败: {str(e)[:60]}")
+            return 0, []
+
+
+async def run():
+    crawler = GoodNovelCrawler()
+    await crawler.run()
+
+if __name__ == "__main__":
+    asyncio.run(run())

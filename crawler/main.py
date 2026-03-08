@@ -1,0 +1,198 @@
+"""
+小说竞对监控平台 - 爬虫入口脚本
+对齐 Quiz_monitor 结构
+"""
+
+import sys
+import os
+import asyncio
+import logging
+
+# 添加项目根目录到路径
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# 配置日志
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+
+async def run_amazon():
+    """运行Amazon爬虫"""
+    try:
+        from crawler.platforms.amazon import AmazonCrawler
+        logger.info("🚀 启动 Amazon 爬虫...")
+        crawler = AmazonCrawler()
+        await crawler.start()
+        logger.info("✅ Amazon 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Amazon 爬虫失败: {e}")
+
+
+async def run_wattpad():
+    """运行Wattpad爬虫"""
+    try:
+        from crawler.platforms.wattpad import WattpadCrawler
+        logger.info("🚀 启动 Wattpad 爬虫...")
+        crawler = WattpadCrawler()
+        await crawler.start()
+        logger.info("✅ Wattpad 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Wattpad 爬虫失败: {e}")
+
+
+async def run_epub():
+    """运行Epub爬虫"""
+    try:
+        from crawler.platforms.epub import EpubCrawler
+        logger.info("🚀 启动 Epub 爬虫...")
+        crawler = EpubCrawler()
+        await crawler.start()
+        logger.info("✅ Epub 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Epub 爬虫失败: {e}")
+
+
+async def run_galatea():
+    """运行Galatea爬虫"""
+    try:
+        from crawler.platforms.galatea import GalateaCrawler
+        logger.info("🚀 启动 Galatea 爬虫...")
+        crawler = GalateaCrawler()
+        await crawler.start()
+        logger.info("✅ Galatea 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Galatea 爬虫失败: {e}")
+
+
+async def run_goodnovel():
+    """运行GoodNovel爬虫"""
+    try:
+        from crawler.platforms.goodnovel import GoodNovelCrawler
+        logger.info("🚀 启动 GoodNovel 爬虫...")
+        crawler = GoodNovelCrawler()
+        await crawler.run()
+        logger.info("✅ GoodNovel 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ GoodNovel 爬虫失败: {e}")
+
+
+async def run_dreame():
+    """运行Dreame爬虫"""
+    try:
+        from crawler.platforms.dreame import DreameCrawler
+        logger.info("🚀 启动 Dreame 爬虫...")
+        crawler = DreameCrawler()
+        await crawler.start()
+        logger.info("✅ Dreame 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Dreame 爬虫失败: {e}")
+
+
+async def run_joyread():
+    """运行Joyread爬虫"""
+    try:
+        from crawler.platforms.joyread import JoyreadCrawler
+        logger.info("🚀 启动 Joyread 爬虫...")
+        crawler = JoyreadCrawler()
+        await crawler.run()
+        logger.info("✅ Joyread 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Joyread 爬虫失败: {e}")
+
+
+async def run_moboreader():
+    """运行Moboreader爬虫"""
+    try:
+        from crawler.platforms.moboreader import run_moboreader
+        from crawler.config import MOBOREADER_CONFIG
+        from crawler.utils.db import Database
+        
+        logger.info("🚀 启动 Moboreader 爬虫...")
+        db = Database()
+        await run_moboreader(db, MOBOREADER_CONFIG)
+        logger.info("✅ Moboreader 爬虫完成")
+    except Exception as e:
+        logger.error(f"❌ Moboreader 爬虫失败: {e}")
+
+
+async def run_all():
+    """运行所有爬虫"""
+    logger.info("🚀 启动所有爬虫...")
+    await run_wattpad()
+    await run_amazon()
+    await run_epub()
+    await run_galatea()
+    await run_goodnovel()
+    await run_dreame()
+    await run_joyread()
+    await run_moboreader()
+    logger.info("✅ 所有爬虫完成")
+
+
+def print_usage():
+    """打印使用说明"""
+    print("""
+╔══════════════════════════════════════════════════════════╗
+║          小说竞对监控平台 - 爬虫启动工具                 ║
+╚══════════════════════════════════════════════════════════╝
+
+使用方法:
+    python main.py [platform]
+
+参数:
+    amazon      - 运行 Amazon 爬虫
+    wattpad     - 运行 Wattpad 爬虫
+    epub        - 运行 Epub 爬虫
+    galatea     - 运行 Galatea 爬虫
+    goodnovel   - 运行 GoodNovel 爬虫
+    dreame      - 运行 Dreame 爬虫
+    joyread     - 运行 Joyread 爬虫
+    moboreader  - 运行 Moboreader 爬虫
+    all         - 运行所有爬虫 (默认)
+
+示例:
+    python main.py moboreader
+    python main.py joyread
+    python main.py all
+    """)
+
+
+async def main():
+    """主函数"""
+    platform = sys.argv[1].lower() if len(sys.argv) > 1 else 'all'
+    
+    if platform == 'amazon':
+        await run_amazon()
+    elif platform == 'wattpad':
+        await run_wattpad()
+    elif platform == 'epub':
+        await run_epub()
+    elif platform == 'galatea':
+        await run_galatea()
+    elif platform == 'goodnovel':
+        await run_goodnovel()
+    elif platform == 'dreame':
+        await run_dreame()
+    elif platform == 'joyread':
+        await run_joyread()
+    elif platform == 'moboreader':
+        await run_moboreader()
+    elif platform == 'all':
+        await run_all()
+    else:
+        print_usage()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        logger.info("\n⚠️ 用户中断,爬虫已停止")
+        sys.exit(0)
+    except Exception as e:
+        logger.error(f"\n❌ 爬虫运行失败: {e}")
+        sys.exit(1)
+
