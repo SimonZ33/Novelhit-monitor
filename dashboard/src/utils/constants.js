@@ -11,7 +11,7 @@ export const PLATFORMS = {
     color: '#ff9900',
     primaryMetric: 'reviews',
     defaultSort: 'reviews',
-    allowedSorts: ['reviews', 'rating'], // Amazon 仅开放评论和评分排序
+    allowedSorts: ['reviews', 'rating', 'date', 'trends_rise', 'trends_fall'], // Amazon 仅开放评论、评分、更新时间和趋势排序
     hiddenMetrics: ['reads', 'chapters'], // Amazon 隐藏阅读量和章节数
   },
   wattpad: {
@@ -21,6 +21,7 @@ export const PLATFORMS = {
     color: '#ff500a',
     primaryMetric: 'reads',
     defaultSort: 'reads',
+    allowedSorts: ['reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   epub: {
     id: 'epub',
@@ -29,6 +30,7 @@ export const PLATFORMS = {
     color: '#3b82f6',
     primaryMetric: 'reads',
     defaultSort: 'reads',
+    allowedSorts: ['reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   galatea: {
     id: 'galatea',
@@ -37,6 +39,7 @@ export const PLATFORMS = {
     color: '#9333ea',
     primaryMetric: 'reads',
     defaultSort: 'reads',
+    allowedSorts: ['reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   goodnovel: {
     id: 'goodnovel',
@@ -45,6 +48,7 @@ export const PLATFORMS = {
     color: '#10b981',
     primaryMetric: 'reads',
     defaultSort: 'rank_order', // 1:1 还原，默认按 rank_order
+    allowedSorts: ['rank_order', 'reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   dreame: {
     id: 'dreame',
@@ -53,6 +57,7 @@ export const PLATFORMS = {
     color: '#ec4899',
     primaryMetric: 'reads',
     defaultSort: 'rank_order',
+    allowedSorts: ['rank_order', 'reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   joyread: {
     id: 'joyread',
@@ -61,6 +66,7 @@ export const PLATFORMS = {
     color: '#ef4444',
     primaryMetric: 'reads',
     defaultSort: 'reads',
+    allowedSorts: ['reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
   },
   moboreader: {
     id: 'moboreader',
@@ -69,6 +75,17 @@ export const PLATFORMS = {
     color: '#06b6d4',
     primaryMetric: 'reads',
     defaultSort: 'rank_order',
+    allowedSorts: ['rank_order', 'reads', 'rating', 'chapters', 'date', 'trends_rise', 'trends_fall'],
+  },
+  global: {
+    id: 'global',
+    name: 'Global',
+    shortName: 'GL',
+    color: '#6366f1',
+    primaryMetric: 'global_score',
+    defaultSort: 'global_score',
+    allowedSorts: ['global_score', 'reads', 'trends_rise'],
+    isVirtual: true,
   },
 };
 
@@ -79,6 +96,8 @@ export const SORT_OPTIONS = [
   { value: 'rating', label: 'Rating', t: 'filters.sortRating' },
   { value: 'chapters', label: 'Chapters', t: 'filters.sortChapters' },
   { value: 'date', label: 'Updated Time', t: 'filters.sortDate' },
+  { value: 'trends_rise', label: 'Rising Stars', t: 'filters.sortTrendsRise' },
+  { value: 'trends_fall', label: 'Cooling Down', t: 'filters.sortTrendsFall' },
 ];
 
 // 状态选项
@@ -86,6 +105,15 @@ export const STATUS_OPTIONS = [
   { value: 'all', label: 'All', t: 'filters.statusAll' },
   { value: 'completed', label: 'Completed', t: 'filters.statusCompleted' },
   { value: 'ongoing', label: 'Ongoing', t: 'filters.statusOngoing' },
+];
+
+// 时间筛选选项
+export const TIME_OPTIONS = [
+  { value: 'all', label: 'All Time', t: 'filters.timeAll' },
+  { value: '24h', label: 'Last 24h', t: 'filters.time24h' },
+  { value: '48h', label: 'Last 48h', t: 'filters.time48h' },
+  { value: '3d', label: 'Last 3 Days', t: 'filters.time3d' },
+  { value: '7d', label: 'Last 7 Days', t: 'filters.time7d' },
 ];
 
 // ============================================
@@ -121,37 +149,47 @@ export const PLATFORM_CATEGORIES = {
       { id: 'Contemporary Lit', name: 'Contemporary Lit' }
     ]
   },
-  epub: [
-    { id: 'Contemporary Romance', name: 'Contemporary Romance' },
-    { id: 'Dark Erotica', name: 'Dark Erotica' },
-    { id: 'Paranormal Romance', name: 'Paranormal Romance' },
-    { id: 'Young Adult', name: 'Young Adult' },
-    { id: 'Hottest Weekly', name: 'Hottest Weekly' },
-    { id: 'Hottest Monthly', name: 'Hottest Monthly' },
-  ],
-  galatea: [
-    { id: 'New Release', name: 'New Release' },
-    { id: 'Erotic One Shots', name: 'Erotic One Shots' },
-    { id: 'Erotic Romance Novels', name: 'Erotic Romance Novels' },
-    { id: 'Adult Romance Books', name: 'Adult Romance Books' },
-    { id: 'Age Gap', name: 'Age Gap' },
-    { id: 'Arranged marriage', name: 'Arranged marriage' },
-    { id: 'Bully romance', name: 'Bully romance' },
-    { id: 'Enemies-to-lovers', name: 'Enemies-to-lovers' },
-    { id: 'Friends-to-lovers', name: 'Friends-to-lovers' },
-    { id: 'Fake dating', name: 'Fake dating' },
-    { id: 'Rejected mate', name: 'Rejected mate' },
-    { id: 'Forbidden romance', name: 'Forbidden romance' },
-    { id: 'Forced proximity', name: 'Forced proximity' },
-    { id: 'Second chances', name: 'Second chances' },
-    { id: 'MC', name: 'MC' },
-    { id: 'Billionaire', name: 'Billionaire' },
-    { id: 'CEO&Boss', name: 'CEO&Boss' },
-    { id: 'Mafia', name: 'Mafia' },
-    { id: 'Werewolf&shifters', name: 'Werewolf&shifters' },
-    { id: 'unwilling mate', name: 'unwilling mate' },
-    { id: 'Dark past', name: 'Dark past' },
-  ],
+  epub: {
+    genres: ['Categories'],
+    types: {
+      'Categories': [
+        { id: 'Contemporary Romance', name: 'Contemporary Romance' },
+        { id: 'Dark Erotica', name: 'Dark Erotica' },
+        { id: 'Paranormal Romance', name: 'Paranormal Romance' },
+        { id: 'Young Adult', name: 'Young Adult' },
+        { id: 'Hottest Weekly', name: 'Hottest Weekly' },
+        { id: 'Hottest Monthly', name: 'Hottest Monthly' },
+      ]
+    }
+  },
+  galatea: {
+    genres: ['Categories'],
+    types: {
+      'Categories': [
+        { id: 'New Release', name: 'New Release' },
+        { id: 'Erotic One Shots', name: 'Erotic One Shots' },
+        { id: 'Erotic Romance Novels', name: 'Erotic Romance Novels' },
+        { id: 'Adult Romance Books', name: 'Adult Romance Books' },
+        { id: 'Age Gap', name: 'Age Gap' },
+        { id: 'Arranged marriage', name: 'Arranged marriage' },
+        { id: 'Bully romance', name: 'Bully romance' },
+        { id: 'Enemies-to-lovers', name: 'Enemies-to-lovers' },
+        { id: 'Friends-to-lovers', name: 'Friends-to-lovers' },
+        { id: 'Fake dating', name: 'Fake dating' },
+        { id: 'Rejected mate', name: 'Rejected mate' },
+        { id: 'Forbidden romance', name: 'Forbidden romance' },
+        { id: 'Forced proximity', name: 'Forced proximity' },
+        { id: 'Second chances', name: 'Second chances' },
+        { id: 'MC', name: 'MC' },
+        { id: 'Billionaire', name: 'Billionaire' },
+        { id: 'CEO&Boss', name: 'CEO&Boss' },
+        { id: 'Mafia', name: 'Mafia' },
+        { id: 'Werewolf&shifters', name: 'Werewolf&shifters' },
+        { id: 'Unwilling Mate Romance', name: 'Unwilling Mate Romance' },
+        { id: 'Dark past', name: 'Dark past' },
+      ]
+    }
+  },
   goodnovel: {
     genres: ['Novels', 'Short Stories', 'Rankings'],
     types: {
@@ -269,3 +307,28 @@ export const COMMON_TAGS = [
 
 // 分页
 export const PAGE_SIZE = 30;
+
+// Tag 关键词映射，用于将前端的标准 Tag 转换为后端跨平台的模糊搜索词或关联标签
+export const TAG_KEYWORDS = {
+  'Cheating Romance': ['cheating', 'betrayal', 'affair', 'infidelity'],
+  'Groveling Romance': ['groveling', 'regret', 'begging', 'second chance'],
+  'Forbidden Romance': ['forbidden', 'taboo', 'stepbrother', 'age gap'],
+  'Second Chance': ['second chance', 'divorce', 'reunion', 'ex-husband'],
+  'Triangle Romance': ['triangle', 'two men', 'two alphas', 'love triangle'],
+  'MC Romance': ['mc', 'biker', 'motorcycle', 'club'],
+  'Mafia Romance': ['mafia', 'mob', 'cartel', 'don', 'boss'],
+  'Dark Romance': ['dark', 'captive', 'kidnap', 'obsession', 'stalker'],
+  'Sex Romance': ['sex', 'smut', 'erotica', 'steamy', 'hot'],
+  'Enemies-to-lovers': ['enemies', 'enemy', 'hate to love', 'bully'],
+  'Friends-to-lovers': ['friends', 'best friend', 'childhood'],
+  'Fake love': ['fake', 'contract marriage', 'pretend marriage', 'arranged'],
+  'Billionaire': ['billionaire', 'boss', 'ceo', 'rich', 'tycoon'],
+  'Face-slapping': ['face-slapping', 'revenge', 'comeback', 'rejected'],
+  'Age gap': ['age gap', 'older man', 'daddy', 'younger'],
+  'Reborn/Rebirth': ['reborn', 'rebirth', 'transmigration', 'time travel'],
+  'Forced marriage': ['forced marriage', 'arranged marriage', 'contract'],
+  'LGBTQ+': ['lgbtq', 'gay', 'lesbian', 'bl', 'gl', 'boy love'],
+  'Werewolf': ['werewolf', 'lycan', 'alpha', 'luna', 'mate', 'shifter', 'pack'],
+  'New Adult/Contemporary': ['new adult', 'contemporary', 'college', 'modern'],
+  'Short Stories': ['short story', 'novella', 'one shot', 'completed']
+};

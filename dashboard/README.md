@@ -1,36 +1,53 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Novelhit Monitor 仪表盘 - 业务规格与逻辑白皮书
 
-## Getting Started
+本项目是 Novelhit Monitor 的前端展示核心，专为小说出海竞对数据监控而设计。本 README 旨在提供详细的业务规则、算法权重及 UI 布局规范，以便业务团队核实逻辑。
 
-First, run the development server:
+---
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## 🏗️ 核心业务模型
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+### 1. 全网势能聚合 (Global Momentum Ranking)
+全网势能榜是基于跨平台大数据计算的虚拟热度视图。
+- **书籍同名识别算法**：
+  - 系统使用 `Normalization` (归一化) 逻辑。通过对书名和作者名进行正则表达式处理（过滤所有非字母数字字符、转小写、缩减空格），实现跨站点（如 Amazon、GoodNovel、Wattpad）的同名书籍自动合并。
+- **势能分 (GlobalScore) 计算逻辑**：
+  - **排位权重**：基于 `100 - MIN(物理排名)`。
+  - **增长权重**：基于 `MAX(日增长率) * 100`。
+  - **覆盖奖励**：若书籍同时上榜 $N$ 个平台，则额外获得 `(N-1) * 20` 分。
+  - *说明*：该分值代表书籍在全网范围内的综合渗透力与爆发力。
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+### 2. 卡片 UI “黄金三角”定位规范
+小说卡片封面采用了特定的信息层级布局方案，确保核心指标互不干扰：
+- **位置 A (左上角)**：**排名圆标 (#)**。显示该书在当前分类或全网榜单中的具体排位。
+- **位置 B (右上角)**：**来源徽标 (Platform)**。显示书籍的数据出处（如 GoodNovel, Wattpad 等）。
+- **位置 C (左下角)**：**势力勋章 (GlobalScore)**。紫色渐变玻璃质感标签，展示综合热度评分（如 ⭐ 23556.9）。
+- **作者行 (趋势)**：在作者名右侧实时反馈趋势百分比（Rising/Falling）。
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### 3. 排行榜智能感应逻辑
+系统会自动识别类目名中的关键词（识别词库：`Ranking`, `Most Sold`, `Most Read`, `Top 10`, `Global Rankings`, `Bestseller`），并自动执行以下操作：
+- **升序排列**：针对 GDM 平台，进入榜单后强制按物理序位 (Rank Order) 从 1 到 100 展示。
+- **视觉增强**：自动打上左上角的排名标签。
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## 🛠️ 交互与功能手册
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### 1. 外部链接跳转 (Wattpad 特供)
+针对 Wattpad 的 `Top 10 in the US` 排行榜，系统中配置了官方核对链接。点击标签末尾的图标即可直接开跳转至 Wattpad 官网，确保数据可回溯、可核实。
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### 2. URL 参数智能修复
+为解决多平台间参数冲突问题（如 Amazon 查看趋势图后跳转 Global 导致排版混乱）：
+- **全网转换**：切换至 Global 时，系统会自动清理 `view=trends` 模式，强制回归 Grid 卡片视图，并重置时间范围。
+- **重置功能**：提供一键重置按钮，可瞬间清理所有过滤器，恢复当前平台的默认排序。
 
-## Deploy on Vercel
+---
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## 📂 核心技术栈与文件导航
+- **框架**: Next.js (App Router) / React Query (缓存管理)
+- **聚合逻辑**: `src/lib/data.js` (核心 SQL 与 Scoring 算法)
+- **UI 组件**: `src/components/novels/NovelCard.jsx` (黄金三角布局实现)
+- **多语言清单**: `src/utils/locales.js`
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+*如果您对业务逻辑有任何疑问或需要调整权重系数，请联系技术开发团队。*

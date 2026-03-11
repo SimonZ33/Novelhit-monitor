@@ -23,19 +23,36 @@ function isValidCover(url) {
   return true;
 }
 
-/**
- * 从 URL 提取 Wattpad 故事 ID (例如 /story/123456)
- */
-const getDisplayId = (novel) => {
-  if (novel.platform === 'wattpad') {
-    return novel.rank_order; // 用户要求显示 <div class="bb0Gk">1</div> 里的数字，即排名
-  }
-  return novel.id;
+const Icons = {
+  Author: () => (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>
+    </svg>
+  ),
+  Reads: () => (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+    </svg>
+  ),
+  Comments: () => (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+    </svg>
+  ),
+  Rating: () => (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="none">
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+    </svg>
+  ),
+  Chapters: () => (
+    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+    </svg>
+  )
 };
 
 /**
  * 小说卡片组件 - UI/UX Pro Max 增强版
- * 使用 React.memo 避免在父组件状态变化时进行不必要的重绘
  */
 const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
   const { language } = useLanguage();
@@ -45,6 +62,27 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
   const coverUrl = novel.cover;
   const isCoverValid = isValidCover(coverUrl) && !imgError;
   const { background } = getGradientStyle(novel.title);
+
+  // 判断是否显示排名徽章
+  const categoryStr = String(novel.category || '').toLowerCase();
+  const isRankingsCategory = categoryStr.includes('ranking') || 
+                            categoryStr.includes('most read') || 
+                            categoryStr.includes('most sold') || 
+                            categoryStr.includes('most tipped') ||
+                            categoryStr.includes('top 10') ||
+                            categoryStr.includes('hottest');
+  
+  // 优先使用 rank_order (爬虫抓取的物理排名)
+  // 如果是 Global 平台视图，则直接使用传入的 index + 1 (列表序号)
+  const displayRank = (novel.platform === 'global')
+    ? (index + 1)
+    : ((novel.rank_order > 0) 
+        ? novel.rank_order 
+        : (isRankingsCategory && novel.external_id && !isNaN(novel.external_id) && Number(novel.external_id) <= 100 
+            ? novel.external_id : null));
+
+  const showRankBadge = (isRankingsCategory || novel.platform === 'global') && displayRank !== null && displayRank !== undefined;
+  const sourcePlatform = novel.originPlatform || novel.platform;
 
   return (
     <Link
@@ -76,7 +114,6 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
             priority={index < 8}
             onLoad={() => setImgLoaded(true)}
             onError={() => {
-              // 避免在已知无效或已报错的情况下重复触发错误日志
               if (isValidCover(coverUrl)) {
                 console.error(`Failed to load cover: ${coverUrl}`);
               }
@@ -88,57 +125,101 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
         )}
 
         <div className="platform-badge" style={{ backgroundColor: 'rgba(0,0,0,0.6)' }}>
-          {t(`platforms.${novel.platform}`, language) || novel.platform}
+          {t(`platforms.${sourcePlatform}`, language) || sourcePlatform}
         </div>
 
-        {/* 顶部左侧徽章 (仅在特定榜单显示) */}
-        {(
-          (novel.platform === 'wattpad' && (String(novel.category).includes('Hot') || String(novel.category).includes('Top 10'))) ||
-          (novel.platform === 'goodnovel' && String(novel.category).includes('Ranking')) ||
-          (['epub', 'galatea', 'dreame', 'joyread', 'moboreader'].includes(novel.platform) && novel.rank_order > 0 && novel.rank_order <= 100)
-        ) && (
-            <div className={`rank-badge ${novel.rank_order > 0 && novel.rank_order <= 3 ? 'top-3' : ''}`}>
-              {novel.rank_order || '0'}
-            </div>
-          )}
+        {/* 顶部左侧徽章 (排名) */}
+        {showRankBadge && (
+          <div className={`rank-badge ${Number(displayRank) <= 3 ? 'top-3' : ''}`}>
+            {displayRank}
+          </div>
+        )}
+
+        {/* --- Global Mode Specific Badge --- */}
+        {novel.globalScore && (
+          <div className="global-score-badge">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/>
+            </svg>
+            {novel.globalScore}
+          </div>
+        )}
 
         {(novel.status && novel.status !== 'Unknown' && novel.platform !== 'amazon') && (
           <div className={`status-badge ${novel.status === 'Completed' ? 'completed' : 'ongoing'}`}>
             {novel.status === 'Completed' ? t('filters.statusCompleted', language) : t('filters.statusOngoing', language)}
           </div>
         )}
+
       </div>
 
       <div className="novel-info">
         <div className="novel-title-row">
           <h3 className="novel-title">{novel.title}</h3>
         </div>
-        <p className="novel-author">
-          <span>👤</span> {novel.author}
-        </p>
+        
+        <div className="novel-meta-row">
+          {novel.author && novel.author !== 'Unknown' ? (
+            <p className="novel-author">
+              <Icons.Author /> {novel.author}
+            </p>
+          ) : <div style={{ flex: 1 }} />}
 
-        <div className="novel-stats">
-          {!PLATFORMS[novel.platform]?.hiddenMetrics?.includes('reads') && (
-            <div className={`novel-stat ${PLATFORMS[novel.platform]?.primaryMetric === 'reads' ? 'highlight' : ''}`}>
-              <span>👁️</span> {formatNumber(novel.reads)}
+          {/* 动态趋势角标 - 提升至作者行对比展示 */}
+          {novel.trendRate && novel.trendRate !== 0 ? (
+            <div className={`trend-badge-pill ${novel.trendRate > 0 ? 'rise' : 'fall'}`}>
+              {novel.trendRate > 0 ? (
+                <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline>
+                  <polyline points="17 6 23 6 23 12"></polyline>
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline>
+                  <polyline points="17 18 23 18 23 12"></polyline>
+                </svg>
+              )}
+              <span>{novel.trendRate > 0 ? '+' : ''}{(novel.trendRate * 100).toFixed(1)}%</span>
             </div>
-          )}
-          {!PLATFORMS[novel.platform]?.hiddenMetrics?.includes('reviews') && (
-            <div className={`novel-stat ${PLATFORMS[novel.platform]?.primaryMetric === 'reviews' ? 'highlight' : ''}`}>
-              <span>💬</span> {formatNumber(novel.reviews || novel.review_count)}
-            </div>
-          )}
-          {!PLATFORMS[novel.platform]?.hiddenMetrics?.includes('rating') && novel.rating > 0 && (
-            <div className="novel-stat">
-              <span>⭐</span> {formatRating(novel.rating)}
-            </div>
-          )}
-          {!PLATFORMS[novel.platform]?.hiddenMetrics?.includes('chapters') && novel.chapters > 0 && (
-            <div className="novel-stat">
-              <span>📖</span> {novel.chapters}
-            </div>
-          )}
+          ) : null}
         </div>
+
+        <div className="novel-stats-grid">
+          <div className="stats-group primary">
+            <div className="novel-stat stat-reads" title="Reads">
+              <Icons.Reads /> {formatNumber(novel.reads)}
+            </div>
+            <div className="novel-stat stat-comments" title="Reviews">
+              <Icons.Comments /> {formatNumber(novel.reviews || novel.review_count)}
+            </div>
+          </div>
+
+          <div className="stats-divider" />
+
+          <div className="stats-group secondary">
+            <div className="novel-stat stat-rating" title="Rating">
+              <Icons.Rating /> {formatRating(novel.rating)}
+            </div>
+            <div className="novel-stat stat-chapters" title="Chapters">
+              <Icons.Chapters /> {novel.chapters || '0'}
+            </div>
+          </div>
+        </div>
+
+        {/* --- Multi-platform Rank Labels --- */}
+        {novel.platformRanks && novel.platformCount > 1 && (
+          <div className="platform-ranks-container">
+            {novel.platformRanks.map((pr, i) => {
+              const pInfo = PLATFORMS[pr.p] || { shortName: pr.p, color: '#999' };
+              return (
+                <div key={i} className="platform-rank-label" title={pInfo.name}>
+                  <span className="p-dot" style={{ background: pInfo.color }} />
+                  {pInfo.shortName}#{pr.r || '-'}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     </Link>
   )

@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import { getBooks, getPlatforms } from '@/lib/data';
+import { PLATFORMS } from '@/utils/constants';
 import Loading from '@/components/common/Loading';
 
 /**
@@ -19,29 +20,42 @@ import NovelBrowser from '@/components/novels/NovelBrowser';
 // ISR 配置：每30分钟重新验证一次主页数据
 export const revalidate = 1800;
 
-export default async function Home() {
-  // 在服务器端获取初始数据
-  // React.cache() 确保多次调用会被去重
+export default async function Home({ searchParams }) {
+  // 从 URL 参数中提取初始抓取条件
+  const platform = searchParams.p || 'amazon';
+  const tag = searchParams.tag || searchParams.cat || null;
+  const dimension = searchParams.tag ? '1' : '0';
+  const sort = searchParams.sort || (PLATFORMS[platform]?.defaultSort || 'reads');
+  const status = searchParams.status || 'all';
+  const page = parseInt(searchParams.page || '1');
+
   let initialBooks = { books: [], total: 0, limit: 30, offset: 0 };
   let platforms = {};
 
   try {
     const [booksRes, platformsRes] = await Promise.all([
-      getBooks({ platform: 'amazon', sort: 'reads', limit: 30 }),
+      getBooks({ 
+        platform: platform, 
+        tag: tag, 
+        dimension: dimension,
+        sort: sort, 
+        status: status,
+        limit: 30,
+        offset: (page - 1) * 30
+      }),
       getPlatforms()
     ]);
     initialBooks = booksRes;
     platforms = platformsRes;
   } catch (error) {
     console.error('Failed to fetch initial data for Home page:', error);
-    // 即使失败也返回空数据结构，让客户端组件处理
   }
 
   return (
     <Suspense fallback={<Loading />}>
       <NovelBrowser
         initialBooks={initialBooks}
-        initialPlatform="amazon"
+        initialPlatform={platform}
       />
     </Suspense>
   );

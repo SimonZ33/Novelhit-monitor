@@ -13,7 +13,7 @@ load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), '.env.devel
 
 # 浏览器配置
 BROWSER_CONFIG = {
-    "headless": os.getenv("CRAWLER_HEADLESS", "false").lower() == "true",
+    "headless": os.getenv("CRAWLER_HEADLESS", "true").lower() == "true",
     "timeout": int(os.getenv("CRAWLER_TIMEOUT", 60000)),
     "viewport": {
         "width": 1920,

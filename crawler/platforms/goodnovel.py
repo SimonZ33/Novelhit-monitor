@@ -71,22 +71,14 @@ class GoodNovelCrawler:
 
     async def _init_browser_and_cookies(self):
         """启动浏览器获取必要 Cookies"""
-        logger.info("🔧 正在启动 Playwright...")
+        logger.info("🔧 正在通过 Stealth 模式启动 Playwright...")
         pw = await async_playwright().start()
-        logger.info("✅ Playwright 已启动")
         
         headless = os.getenv("CRAWLER_HEADLESS", "true").lower() != "false"
-        logger.info(f"🔧 正在启动浏览器... (headless={headless})")
-        self.browser = await pw.chromium.launch(
-            headless=headless,
-            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"]
-        )
-        logger.info("✅ Chromium 浏览器已启动")
         
         # setup_stealth_context returns (browser, context)
-        logger.info("🔧 正在创建 Stealth 上下文...")
-        _, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
-        logger.info("✅ GoodNovel 浏览器已启动")
+        self.browser, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
+        logger.info("✅ GoodNovel 隐身浏览器已启动")
         
         # 访问一次主页获取 Cookies
         page = await self.context.new_page()

@@ -35,9 +35,18 @@ export const locales = {
             sortChapters: 'Chapters',
             sortDate: 'Updated Time',
             sortReviews: 'Comments',
+            sortRank: 'Rank',
+            sortTrendsRise: '🚀 Rising Stars',
+            sortTrendsFall: '📉 Cooling Down',
             daily: 'Daily',
             weekly: 'Weekly',
             monthly: 'Monthly',
+            // Time Range
+            timeAll: 'All Time',
+            time24h: 'Last 24 Hours',
+            time48h: 'Last 48 Hours',
+            time3d: 'Last 3 Days',
+            time7d: 'Last 7 Days',
         },
         // Novel Stats/Labels
         stats: {
@@ -192,6 +201,7 @@ export const locales = {
             page: 'Page',
             crossPlatform: 'All platforms',
             comingSoon: 'Feature coming soon!',
+            globalRankingDesc: 'Cross-platform normalized momentum scores based on ranking, growth, and coverage.'
         },
         sidebar: {
             title: 'Tags',
@@ -205,10 +215,10 @@ export const locales = {
             dreame: 'Dreame',
             joyread: 'Joyread',
             moboreader: 'MoboReader',
+            global: 'Global',
         },
         footer: {
             description: 'Novel Competitor Hotline Monitoring Platform',
-            version: 'Demo v1.0 - Requirement Review Version',
         },
     },
     zh: {
@@ -238,9 +248,18 @@ export const locales = {
             sortChapters: '章节数',
             sortDate: '更新时间',
             sortReviews: '评论数',
+            sortRank: '排名',
+            sortTrendsRise: '🚀 飙升榜',
+            sortTrendsFall: '📉 降温榜',
             daily: '日报',
             weekly: '周报',
             monthly: '月报',
+            // 时间跨度
+            timeAll: '全部时间',
+            time24h: '过去 24 小时',
+            time48h: '过去 48 小时',
+            time3d: '过去 3 天',
+            time7d: '过去 7 天',
         },
         stats: {
             reads: '阅读量',
@@ -392,6 +411,7 @@ export const locales = {
             page: '页',
             crossPlatform: '跨全平台匹配',
             comingSoon: '功能即将上线!',
+            globalRankingDesc: '基于全网排位、增长速度及跨平台覆盖度的归一化全网势能评分。'
         },
         sidebar: {
             title: '小说分类/Tag',
@@ -405,10 +425,10 @@ export const locales = {
             dreame: '逐梦小说',
             joyread: 'Joyread',
             moboreader: '掌读',
+            global: '全网势能',
         },
         footer: {
             description: '小说竞对热点监控平台',
-            version: 'Demo v1.0 - 需求评审版本',
         },
     }
 };

@@ -106,13 +106,10 @@ async def run_joyread():
 async def run_moboreader():
     """运行Moboreader爬虫"""
     try:
-        from crawler.platforms.moboreader import run_moboreader
-        from crawler.config import MOBOREADER_CONFIG
-        from crawler.utils.db import Database
-        
+        from crawler.platforms.moboreader import MoboreaderCrawler
         logger.info("🚀 启动 Moboreader 爬虫...")
-        db = Database()
-        await run_moboreader(db, MOBOREADER_CONFIG)
+        crawler = MoboreaderCrawler()
+        await crawler.run()
         logger.info("✅ Moboreader 爬虫完成")
     except Exception as e:
         logger.error(f"❌ Moboreader 爬虫失败: {e}")

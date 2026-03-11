@@ -9,7 +9,9 @@ export async function GET(request) {
         tag: searchParams.get('tag'),
         dimension: searchParams.get('dimension'),
         status: searchParams.get('status'),
+        updatedWithin: searchParams.get('updatedWithin'), // 新增
         sort: searchParams.get('sort') || 'reads',
+        order: searchParams.get('order'), // 新增
         limit: parseInt(searchParams.get('limit') || '24'),
         offset: parseInt(searchParams.get('offset') || '0'),
     };

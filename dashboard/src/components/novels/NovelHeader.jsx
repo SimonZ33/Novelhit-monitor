@@ -75,7 +75,7 @@ export default function NovelHeader({ novel }) {
             </div>
 
             <div className="detail-info">
-                <h1 className="detail-title">{novel.title}</h1>
+                <h1 className="detail-title font-heading-pro">{novel.title}</h1>
                 <div className="detail-author-badge">
                     <div className="author-icon-wrapper">
                         <Icons.user size={14} />
@@ -85,33 +85,27 @@ export default function NovelHeader({ novel }) {
                 </div>
 
                 {/* 统计数据行 - 纵向排列 (数值在上，标签在下) */}
-                <div className="demo-stats-row">
-                    {novel.platform !== 'amazon' && (
-                        <>
-                            <div className="demo-stat">
-                                <div className="demo-stat-value">{formatNumber(novel.reads)}</div>
-                                <div className="demo-stat-label">{t('stats.reads', language)}</div>
-                            </div>
-                            <div className="demo-stat">
-                                <div className="demo-stat-value">{novel.chapters || '--'}</div>
-                                <div className="demo-stat-label">{t('stats.chapters', language)}</div>
-                            </div>
-                        </>
-                    )}
+                <div className="demo-stats-row font-stats">
                     <div className="demo-stat">
-                        <div className="demo-stat-value">{formatRating(novel.rating)}</div>
+                        <div className="demo-stat-value">{novel.reads ? formatNumber(novel.reads) : '--'}</div>
+                        <div className="demo-stat-label">{t('stats.reads', language)}</div>
+                    </div>
+                    <div className="demo-stat">
+                        <div className="demo-stat-value">{novel.chapters ? novel.chapters : '--'}</div>
+                        <div className="demo-stat-label">{t('stats.chapters', language)}</div>
+                    </div>
+                    <div className="demo-stat">
+                        <div className="demo-stat-value">{novel.rating ? formatRating(novel.rating) : '--'}</div>
                         <div className="demo-stat-label">{t('stats.rating', language)}</div>
                     </div>
                     <div className="demo-stat">
-                        <div className="demo-stat-value">{formatNumber(novel.reviews)}</div>
+                        <div className="demo-stat-value">{(novel.reviews || novel.review_count) ? formatNumber(novel.reviews || novel.review_count) : '--'}</div>
                         <div className="demo-stat-label">{t('stats.reviews', language)}</div>
                     </div>
-                    {novel.platform !== 'amazon' && (
-                        <div className="demo-stat">
-                            <div className="demo-stat-value">{formatNumber(novel.votes)}</div>
-                            <div className="demo-stat-label">{t('stats.votes', language)}</div>
-                        </div>
-                    )}
+                    <div className="demo-stat">
+                        <div className="demo-stat-value">{formatNumber(novel.votes)}</div>
+                        <div className="demo-stat-label">{t('stats.votes', language)}</div>
+                    </div>
                 </div>
 
                 {/* 第一行元数据: 发布日期与出版商 */}
@@ -139,18 +133,16 @@ export default function NovelHeader({ novel }) {
                 </div>
 
                 <div className="demo-meta-row" style={{ marginTop: 'var(--spacing-xs)', display: 'flex', flexWrap: 'wrap', gap: 'var(--spacing-md)' }}>
-                    {novel.platform !== 'amazon' && (
-                        <div className="demo-meta-item">
-                            <div className="demo-meta-icon">
-                                <Icons.activity size={14} />
-                            </div>
-                            <span className="demo-meta-label">{t('stats.status', language)}:</span>
-                            <span className={`demo-meta-value status-${novel.status?.toLowerCase()}`}>
-                                {novel.status === 'Completed' ? t('filters.statusCompleted', language) :
-                                    novel.status === 'Ongoing' ? t('filters.statusOngoing', language) : novel.status}
-                            </span>
+                    <div className="demo-meta-item">
+                        <div className="demo-meta-icon">
+                            <Icons.activity size={14} />
                         </div>
-                    )}
+                        <span className="demo-meta-label">{t('stats.status', language)}:</span>
+                        <span className={`demo-meta-value status-${novel.status?.toLowerCase()}`}>
+                            {novel.status === 'Completed' ? t('filters.statusCompleted', language) :
+                                novel.status === 'Ongoing' ? t('filters.statusOngoing', language) : (novel.status || t('filters.statusAll', language))}
+                        </span>
+                    </div>
                     <div className="demo-meta-item">
                         <div className="demo-meta-icon">
                             <Icons.globe size={14} />

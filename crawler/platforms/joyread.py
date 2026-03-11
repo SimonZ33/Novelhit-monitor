@@ -40,21 +40,13 @@ class JoyreadCrawler:
 
     async def _init_browser(self):
         """启动 Playwright 浏览器"""
-        logger.info("🔧 正在启动 Playwright...")
+        logger.info("🔧 正在通过 Stealth 模式启动 Playwright...")
         pw = await async_playwright().start()
-        logger.info("✅ Playwright 已启动")
         
         headless = os.getenv("CRAWLER_HEADLESS", "true").lower() != "false"
-        logger.info(f"🔧 正在启动浏览器... (headless={headless})")
-        self.browser = await pw.chromium.launch(
-            headless=headless,
-            args=["--no-sandbox", "--disable-blink-features=AutomationControlled"]
-        )
-        logger.info("✅ Chromium 浏览器已启动")
         
-        logger.info("🔧 正在创建 Stealth 上下文...")
-        _, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
-        logger.info("✅ Joyread 浏览器已启动")
+        self.browser, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
+        logger.info("✅ Joyread 隐身浏览器已启动")
 
     async def run(self):
         """主爬虫入口"""

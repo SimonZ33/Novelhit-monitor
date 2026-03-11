@@ -128,14 +128,14 @@ class Database:
             platform, external_id, category, title, author, cover_url, book_url,
             reads, chapters, rating, review_count, status, description,
             original_tags, standard_tags, 
-            votes, is_completed, rank_order, recommendations,
+            votes, is_completed, rank_order,
             series, publication_date, publisher,
             updated_at
         ) VALUES (
             %(platform)s, %(external_id)s, %(category)s, %(title)s, %(author)s, %(cover_url)s, %(book_url)s,
             %(reads)s, %(chapters)s, %(rating)s, %(review_count)s, %(status)s, %(description)s,
             %(original_tags)s, %(standard_tags)s,
-            %(votes)s, %(is_completed)s, %(rank_order)s, %(recommendations)s,
+            %(votes)s, %(is_completed)s, %(rank_order)s,
             %(series)s, %(publication_date)s, %(publisher)s,
             NOW()
         )
@@ -153,7 +153,6 @@ class Database:
             votes = EXCLUDED.votes,
             is_completed = EXCLUDED.is_completed,
             rank_order = EXCLUDED.rank_order,
-            recommendations = EXCLUDED.recommendations,
             series = EXCLUDED.series,
             publication_date = EXCLUDED.publication_date,
             publisher = EXCLUDED.publisher,
@@ -234,10 +233,6 @@ class Database:
         if data.get('status') not in valid_statuses:
             data['status'] = 'Unknown'
             
-        # 复杂 JSONB 对象处理
-        recs = data.get('recommendations', [])
-        data['recommendations'] = Jsonb(recs) if isinstance(recs, list) else Jsonb([])
-        
         # 标签默认值初始化
         if 'original_tags' not in data:
             data['original_tags'] = data.get('tags', [])
@@ -258,6 +253,24 @@ class Database:
         except Exception as e:
             logger.error(f"获取标签规则失败: {e}")
             return []
+
+    @classmethod
+    def delete_platform_books(cls, platform, category=None):
+        """删除指定平台（或特定分类）的书籍数据"""
+        if category:
+            sql = "DELETE FROM books WHERE platform = %s AND category = %s"
+            params = (platform, category)
+        else:
+            sql = "DELETE FROM books WHERE platform = %s"
+            params = (platform,)
+            
+        try:
+            cur = cls.execute(sql, params)
+            logger.info(f"✅ 已删除 {platform} ({category or '所有分类'}) 的 {cur.rowcount} 条数据")
+            return cur.rowcount
+        except Exception as e:
+            logger.error(f"❌ 删除 {platform} 数据失败: {e}")
+            raise
 
     @classmethod
     def cleanup_old_data(cls, days=30):
@@ -314,7 +327,6 @@ class Database:
                     max(0, int(book.get('votes', 0))),
                     bool(book.get('is_completed', False)),
                     int(book.get('rank_order', 0)),
-                    cls._to_json(book.get('recommendations', [])),
                     str(book.get('series', ''))[:255],
                     str(book.get('publication_date', ''))[:100],
                     str(book.get('publisher', ''))[:255]
@@ -346,8 +358,8 @@ class Database:
                         'rating': row_data[9], 'review_count': row_data[10], 'status': row_data[11],
                         'description': row_data[12], 'original_tags': row_data[13], 'standard_tags': row_data[14],
                         'votes': row_data[15], 'is_completed': row_data[16], 'rank_order': row_data[17],
-                        'recommendations': row_data[18], 'series': row_data[19], 'publication_date': row_data[20],
-                        'publisher': row_data[21]
+                        'series': row_data[18], 'publication_date': row_data[19],
+                        'publisher': row_data[20]
                     }
                     cls.upsert_book(d)
                 

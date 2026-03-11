@@ -1,54 +1,45 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import PlatformTabs from '@/components/platforms/PlatformTabs';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
+import Navbar from '@/components/layout/Navbar';
 import FilterPanel from '@/components/novels/FilterPanel';
 import NovelGrid from '@/components/novels/NovelGrid';
+import TrendsBoard from '@/components/novels/TrendsBoard';
 import TagSidebar from '@/components/common/TagSidebar';
 import { t } from '@/utils/locales';
-import { PAGE_SIZE, PLATFORMS, PLATFORM_CATEGORIES } from '@/utils/constants';
+import { PAGE_SIZE, PLATFORMS, PLATFORM_CATEGORIES, SORT_OPTIONS } from '@/utils/constants';
 import { useLanguage } from '../../context/LanguageContext';
 
 /**
  * 主浏览器组件 - 双栏布局
  * 左侧: 平台 Tab + 官方分类 + 书籍网格 + 分页
  * 右侧: 21 个通用 Tag（跨平台查询）
- * 两种模式互斥：选 Tag 时跨全平台，选平台时只看当前平台
  */
 export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' }) {
   const { language } = useLanguage();
-  const [currentPlatform, setCurrentPlatform] = useState(initialPlatform);
-  const [activeTag, setActiveTag] = useState(null);
-  const [filters, setFilters] = useState(() => {
-    const platformCats = PLATFORM_CATEGORIES[initialPlatform];
-    const base = {
-      sort: PLATFORMS[initialPlatform]?.defaultSort || 'reads',
-      status: 'all',
-      time: 'Daily',
-    };
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
-    if (platformCats && platformCats.genres) {
-      const firstGenre = platformCats.genres[0];
-      if (firstGenre === 'Top 10 in the US') {
-        return { ...base, genre: firstGenre, type: null, category: firstGenre };
-      } else {
-        // types 可能是数组也可能是对象 (GoodNovel/Dreame)
-        const typesList = Array.isArray(platformCats.types)
-          ? platformCats.types
-          : (platformCats.types[firstGenre] || []);
-        const firstType = typesList[0]?.id || 'Popular';
-        return { ...base, genre: firstGenre, type: firstType, category: `${firstGenre} ${firstType}` };
-      }
-    } else if (platformCats && Array.isArray(platformCats)) {
-      return { ...base, category: platformCats[0]?.id || null };
-    } else {
-      return base;
-    }
-  });
-  const [page, setPage] = useState(1);
+  // 从 URL 读取初始状态
+  const platform = searchParams.get('p') || initialPlatform;
+  const activeTag = searchParams.get('tag');
+  const viewMode = searchParams.get('view') || 'grid';
+  const page = parseInt(searchParams.get('page') || '1');
+  
+  const filters = {
+    genre: searchParams.get('genre'),
+    type: searchParams.get('type'),
+    category: searchParams.get('cat'),
+    time: searchParams.get('time') || 'Daily',
+    sort: searchParams.get('sort') || PLATFORMS[platform]?.defaultSort || 'reads',
+    order: searchParams.get('order') || null, // 新增
+    status: searchParams.get('status') || 'all',
+    updatedWithin: searchParams.get('updatedWithin') || 'all', // 新增
+  };
 
-  // Tag 模式 vs 平台模式
   const isTagMode = !!activeTag;
 
   const queryParams = isTagMode
@@ -56,18 +47,24 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       tag: activeTag,
       dimension: '1',
       sort: filters.sort,
-      status: filters.status,
+      order: filters.order, // 新增
+      status: 'all', // 强制重置：跨平台模式不应用状态过滤
+      updatedWithin: filters.updatedWithin,
       limit: PAGE_SIZE,
       offset: (page - 1) * PAGE_SIZE,
     }
     : {
-      platform: currentPlatform,
+      platform: platform,
       tag: filters.category,
+      type: filters.type,
+      time: filters.time,
       dimension: '0',
       sort: filters.sort,
+      order: filters.order, // 新增
       status: filters.status,
-      limit: PAGE_SIZE,
-      offset: (page - 1) * PAGE_SIZE,
+      updatedWithin: filters.updatedWithin,
+      limit: viewMode === 'trends' ? 20 : PAGE_SIZE,
+      offset: viewMode === 'trends' ? 0 : (page - 1) * PAGE_SIZE,
     };
 
   const { data, isLoading, error } = useQuery({
@@ -82,185 +79,243 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       if (!json.success) throw new Error(json.error);
       return json.data;
     },
-    // 强制实时：不再使用 initialData 和 staleTime
     staleTime: 0,
-    gcTime: 0, // 确保切换筛选时重新抓取最新的
+    gcTime: 0,
   });
 
   const books = data?.books || [];
   const total = data?.total || 0;
   const totalPages = Math.ceil(total / PAGE_SIZE);
 
-  const handlePlatformChange = (platform) => {
-    setCurrentPlatform(platform);
-    setActiveTag(null);
-
-    // 自动选中第一个分类
-    const platformCats = PLATFORM_CATEGORIES[platform];
-    let newFilters = {
-      sort: PLATFORMS[platform]?.defaultSort || 'reads',
-      status: 'all',
-    };
-
-    if (platformCats && platformCats.genres) {
-      // 层次化平台 (Amazon, Wattpad, GoodNovel, Dreame)
-      const firstGenre = platformCats.genres[0];
-      if (firstGenre === 'Top 10 in the US') {
-        newFilters.genre = firstGenre;
-        newFilters.type = null;
-        newFilters.category = firstGenre;
+  // 统一的 URL 更新函数
+  const updateParams = useCallback((newParams) => {
+    const params = new URLSearchParams(searchParams.toString());
+    
+    Object.entries(newParams).forEach(([key, value]) => {
+      if (value === null || value === undefined) {
+        params.delete(key);
       } else {
-        // types 可能是数组也可能是对象
-        const typesList = Array.isArray(platformCats.types)
-          ? platformCats.types
-          : (platformCats.types[firstGenre] || []);
-        const firstType = typesList[0]?.id || 'Popular';
-        newFilters.genre = firstGenre;
-        newFilters.type = firstType;
+        params.set(key, String(value));
+      }
+    });
 
-        // 根据平台决定连接符
-        const isHierarchicalDash = ['goodnovel', 'dreame'].includes(platform);
-        const separator = isHierarchicalDash ? '-' : ' ';
-        newFilters.category = isHierarchicalDash
-          ? `${firstGenre}${separator}${firstType}`
-          : `${firstType}${separator}${firstGenre}`;
-      }
-      // 平铺平台 (Epub, Galatea, Joyread)
-      newFilters.category = platformCats[0]?.id || null;
-      if (platform === 'moboreader') {
-        newFilters.time = 'Daily';
-      }
+    // 如果不是页码更新，则重置页码
+    if (!newParams.page) {
+      params.set('page', '1');
     }
 
-    setFilters(newFilters);
-    setPage(1);
+    router.push(`${pathname}?${params.toString()}`, { scroll: false });
+  }, [router, pathname, searchParams]);
+
+  const handlePlatformChange = (newPlatform) => {
+    // 切换平台时，重置绝大多数筛选
+    updateParams({
+      p: newPlatform,
+      genre: null,
+      type: null,
+      cat: null,
+      tag: null,
+      sort: PLATFORMS[newPlatform]?.defaultSort || 'reads',
+      order: null, // 重置排序方向
+      status: 'all',
+      view: null, // 重要：切换平台默认回到 Grid 视图，避免 Trends 模式参数残留
+      updatedWithin: 'all',
+    });
   };
 
   const handleTagSelect = (tag) => {
-    setActiveTag(tag);
-    setFilters((prev) => ({ ...prev, category: null }));
-    setPage(1);
+    // 跨平台 Tag 模式，清除分类筛选与状态筛选（状态仅针对单平台生效）
+    updateParams({
+      tag: tag,
+      cat: null,
+      genre: null,
+      type: null,
+      status: 'all',
+    });
   };
 
   const handleFilterChange = (newFilters) => {
-    setFilters((prev) => ({ ...prev, ...newFilters }));
-    setPage(1);
+    const mapped = {};
+    if ('genre' in newFilters) mapped.genre = newFilters.genre;
+    if ('type' in newFilters) mapped.type = newFilters.type;
+    if ('category' in newFilters) mapped.cat = newFilters.category;
+    if ('time' in newFilters) mapped.time = newFilters.time;
+    if ('sort' in newFilters) mapped.sort = newFilters.sort;
+    if ('order' in newFilters) mapped.order = newFilters.order; // 新增
+    if ('status' in newFilters) mapped.status = newFilters.status;
+    if ('updatedWithin' in newFilters) mapped.updatedWithin = newFilters.updatedWithin;
+    
+    updateParams(mapped);
   };
 
-  const title = isTagMode
-    ? `🏷️ ${t(`tags.${activeTag}`, language)}`
-    : `${currentPlatform.charAt(0).toUpperCase() + currentPlatform.slice(1)} ${t('browser.trending', language)}`;
+  const handleViewModeChange = (newView) => {
+    const isTrends = newView === 'trends';
+    updateParams({
+      view: isTrends ? 'trends' : null,
+      sort: isTrends ? 'trends_rise' : (PLATFORMS[platform]?.defaultSort || 'reads'),
+      order: isTrends ? null : filters.order, // 趋势模式下通常锁定默认排序方向
+      updatedWithin: isTrends ? '7d' : 'all',
+      // 进入趋势模式时清空所有分类筛选
+      cat: isTrends ? null : filters.category,
+      genre: isTrends ? null : filters.genre,
+      type: isTrends ? null : filters.type,
+      page: '1'
+    });
+  };
 
-  const subtitle = isTagMode
-    ? t('common.crossPlatform', language)
-    : t(`categories.${filters.category}`, language) || t('browser.filterConditions', language);
+  const getSubtitle = () => {
+    if (isTagMode) return t('common.crossPlatform', language);
+    if (filters.category) {
+      if (platform === 'moboreader' && filters.genre === 'Genres') {
+        return filters.type || filters.category;
+      }
+      return filters.category;
+    }
+    return t('browser.filterConditions', language);
+  };
+
+  const title = isTagMode ? (
+    <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ opacity: 0.8 }}>
+        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/>
+      </svg>
+      {t(`tags.${activeTag}`, language)}
+    </span>
+  ) : platform === 'global' ? (
+    <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="black" fillOpacity="0.1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--global-color)' }}>
+         <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+      </svg>
+      {t('platforms.global', language) || 'Global Momentum Ranking'}
+    </span>
+  ) : (
+    `${platform.charAt(0).toUpperCase() + platform.slice(1)} ${t('browser.trending', language)}`
+  );
+
+  const subtitle = getSubtitle();
 
   return (
-    <div className="container">
-      <PlatformTabs
-        currentPlatform={isTagMode ? null : currentPlatform}
+    <>
+      <Navbar
+        currentPlatform={isTagMode ? null : platform}
         onPlatformChange={handlePlatformChange}
       />
 
-      <div className="browser-layout">
-        {/* 左侧主区域 */}
-        <div className="browser-main">
-          <div className="page-header-compact">
-            <h1>{title}</h1>
-            <span className="novels-count">
-              {total} {t('common.totalBooks', language)} · {t('common.page', language)} {page}/{totalPages || 1}
-            </span>
+      <div className="container">
+        <div className="browser-layout">
+          <div className="browser-main">
+            <div className="page-header-compact">
+              <h1>{title}</h1>
+              <span className="novels-count">
+                {total} {t('common.totalBooks', language)} · {t('common.page', language)} {page}/{totalPages || 1}
+              </span>
+            </div>
+
+            {!isTagMode && platform !== 'global' && (
+              <FilterPanel
+                currentPlatform={platform}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                viewMode={viewMode}
+                onViewModeChange={handleViewModeChange}
+              />
+            )}
+
+            {platform === 'global' && (
+              <div className="filter-row" style={{ marginBottom: 'var(--spacing-lg)' }}>
+                 <div className="novels-count" style={{ fontSize: '0.9rem', opacity: 0.7 }}>
+                   {t('common.globalRankingDesc', language) || 'Cross-platform normalized momentum scores based on ranking, growth, and coverage.'}
+                 </div>
+              </div>
+            )}
+
+            {isTagMode && (
+                <div className="filter-row" style={{ gap: 'var(--spacing-lg)', marginBottom: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: 'var(--spacing-md)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-glass)' }}>
+                  <div className="filter-group-mini">
+                    <label className="filter-label-mini">{t('filters.sortBy', language)}</label>
+                    <select
+                      className="filter-select-pro"
+                      value={filters.sort}
+                      onChange={(e) => handleFilterChange({ sort: e.target.value })}
+                      style={{ minWidth: '160px' }}
+                    >
+                      {SORT_OPTIONS.map(opt => (
+                        <option key={opt.value} value={opt.value}>
+                          {t(opt.t, language)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="filter-group-mini">
+                    <label className="filter-label-mini">{t('stats.updatedAt', language)}</label>
+                    <select
+                      className="filter-select-pro"
+                      value={filters.updatedWithin}
+                      onChange={(e) => handleFilterChange({ updatedWithin: e.target.value })}
+                      style={{ minWidth: '160px' }}
+                    >
+                      <option value="all">{t('filters.timeAll', language)}</option>
+                      <option value="24h">{t('filters.time24h', language)}</option>
+                      <option value="48h">{t('filters.time48h', language)}</option>
+                      <option value="3d">{t('filters.time3d', language)}</option>
+                      <option value="7d">{t('filters.time7d', language)}</option>
+                    </select>
+                  </div>
+                </div>
+            )}
+
+            {viewMode === 'trends' && !isTagMode && platform !== 'global' ? (
+              <TrendsBoard books={books} platform={platform} isLoading={isLoading} trendType={filters.sort === 'trends_fall' ? 'fall' : 'rise'} />
+            ) : (
+              <NovelGrid
+                books={books}
+                isLoading={isLoading}
+                error={error}
+              />
+            )}
+
+            {totalPages > 1 && viewMode !== 'trends' && (
+              <div className="pagination">
+                <button
+                  className="pagination-btn"
+                  disabled={page <= 1}
+                  onClick={() => updateParams({ page: page - 1 })}
+                >
+                  {t('common.prevPage', language)}
+                </button>
+
+                <div className="pagination-pages">
+                  {generatePageNumbers(page, totalPages).map((p, i) =>
+                    p === '...' ? (
+                      <span key={`dots-${i}`} className="pagination-dots">…</span>
+                    ) : (
+                      <button
+                        key={p}
+                        className={`pagination-num ${page === p ? 'active' : ''}`}
+                        onClick={() => updateParams({ page: p })}
+                      >
+                        {p}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <button
+                  className="pagination-btn"
+                  disabled={page >= totalPages}
+                  onClick={() => updateParams({ page: page + 1 })}
+                >
+                  {t('common.nextPage', language)}
+                </button>
+              </div>
+            )}
           </div>
 
-          {!isTagMode && (
-            <FilterPanel
-              currentPlatform={currentPlatform}
-              filters={filters}
-              onFilterChange={handleFilterChange}
-            />
-          )}
-
-          {isTagMode && (
-            <div className="filter-panel">
-              <div className="filter-row">
-                <div className="filter-group">
-                  <label className="filter-label">{t('filters.sortBy', language)}</label>
-                  <select
-                    className="filter-select"
-                    value={filters.sort}
-                    onChange={(e) => handleFilterChange({ sort: e.target.value })}
-                  >
-                    {SORT_OPTIONS.map(opt => (
-                      <option key={opt.value} value={opt.value}>
-                        {t(opt.t, language)}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="filter-group">
-                  <label className="filter-label">{t('filters.status', language)}</label>
-                  <select
-                    className="filter-select"
-                    value={filters.status}
-                    onChange={(e) => handleFilterChange({ status: e.target.value })}
-                  >
-                    <option value="all">{t('filters.statusAll', language)}</option>
-                    <option value="completed">{t('filters.statusCompleted', language)}</option>
-                    <option value="ongoing">{t('filters.statusOngoing', language)}</option>
-                  </select>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <NovelGrid
-            books={books}
-            isLoading={isLoading}
-            error={error}
-          />
-
-          {/* 分页 */}
-          {totalPages > 1 && (
-            <div className="pagination">
-              <button
-                className="pagination-btn"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => p - 1)}
-              >
-                {t('common.prevPage', language)}
-              </button>
-
-              <div className="pagination-pages">
-                {generatePageNumbers(page, totalPages).map((p, i) =>
-                  p === '...' ? (
-                    <span key={`dots-${i}`} className="pagination-dots">…</span>
-                  ) : (
-                    <button
-                      key={p}
-                      className={`pagination-num ${page === p ? 'active' : ''}`}
-                      onClick={() => setPage(p)}
-                    >
-                      {p}
-                    </button>
-                  )
-                )}
-              </div>
-
-              <button
-                className="pagination-btn"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                {t('common.nextPage', language)}
-              </button>
-            </div>
-          )}
+          <TagSidebar activeTag={activeTag} onTagSelect={handleTagSelect} />
         </div>
-
-        {/* 右侧 Tag 侧栏 */}
-        <TagSidebar activeTag={activeTag} onTagSelect={handleTagSelect} />
       </div>
-    </div>
+    </>
   );
 }
 

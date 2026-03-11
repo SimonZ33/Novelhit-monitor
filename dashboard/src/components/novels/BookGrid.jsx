@@ -3,7 +3,7 @@
 import React from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
-import { formatNumber } from '@/utils/formatters'
+import { formatNumber, formatRating } from '@/utils/formatters'
 import { t } from '@/utils/locales'
 import { useLanguage } from '../../context/LanguageContext'
 import { getGradientStyle } from '@/utils/design'
@@ -64,43 +64,48 @@ export default function BookGrid({ title, icon, books, emptyMessage }) {
 }
 
 function RecItem({ book, language }) {
-    const [imgError, setImgError] = React.useState(false);
-    const [imgLoaded, setImgLoaded] = React.useState(false);
-
-    const coverUrl = book.cover;
-    const isCoverValid = isValidCover(coverUrl) && !imgError;
-    const gradientStyle = getGradientStyle(book.title);
+    if (!book) return null;
 
     return (
-        <div className="rec-card">
-            <a href={book.url} target="_blank" rel="noopener noreferrer" className="rec-cover-link" style={gradientStyle}>
-                {!isCoverValid && (
-                    <div className="fallback-card-content mini">
-                        <span className="fallback-title-styled" style={{ fontSize: '0.7rem' }}>{book.title}</span>
+        <div 
+            className="rec-card" 
+            onClick={() => window.location.href = `/novels/${book.id}`} 
+            style={{ cursor: 'pointer' }}
+        >
+            <div className="rec-cover-mini">
+                <Image 
+                    src={book.cover} 
+                    alt={book.title} 
+                    className="rec-cover"
+                    width={100}
+                    height={140}
+                    unoptimized={true}
+                />
+            </div>
+            <div className="novel-info" style={{ padding: '8px 0' }}>
+                <h3 className="novel-title" style={{ fontSize: '0.8rem', marginBottom: '8px' }}>{book.title}</h3>
+                
+                <div className="novel-stats-grid">
+                    <div className="stats-group primary">
+                        <div className="novel-stat stat-reads" title="Reads">
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+                            </svg>
+                            {formatNumber(book.reads)}
+                        </div>
                     </div>
-                )}
 
-                {coverUrl && (
-                    <Image
-                        src={coverUrl}
-                        alt={book.title}
-                        className={`rec-cover ${imgLoaded ? 'loaded' : 'loading'}`}
-                        width={160}
-                        height={224}
-                        sizes="(max-width: 768px) 120px, 160px"
-                        onLoad={() => setImgLoaded(true)}
-                        onError={() => {
-                            setImgError(true);
-                            setImgLoaded(false);
-                        }}
-                        unoptimized={true}
-                    />
-                )}
-            </a>
-            <h3 className="rec-title">{book.title}</h3>
-            <div className="rec-stats">
-                {formatNumber(book.reads)} {t('stats.reads', language)}
-                {book.chapters && ` · ${book.chapters} ${t('stats.chapters', language)}`}
+                    <div className="stats-divider" />
+
+                    <div className="stats-group secondary">
+                        <div className="novel-stat stat-rating" title="Rating">
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" stroke="none">
+                                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
+                            </svg>
+                            {formatRating(book.rating)}
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     );

@@ -17,28 +17,26 @@ function PlatformIcon({ platformId, shortName }) {
   )
 }
 
-export default function PlatformTabs({ currentPlatform, onPlatformChange }) {
+export default function PlatformTabs({ currentPlatform, onPlatformChange, isMinimal }) {
   const { language } = useLanguage();
   const handleClick = (platformId) => {
     onPlatformChange(platformId)
   }
 
   return (
-    <div className="platform-tabs-wrapper">
-      <div className="platform-tabs">
-        {Object.values(PLATFORMS).map((platform) => (
-          <button
-            key={platform.id}
-            className={`platform-tab ${currentPlatform === platform.id ? 'active' : ''}`}
-            onClick={() => handleClick(platform.id)}
-            data-platform={platform.id}
-            style={{ '--platform-color': platform.color }}
-          >
-            <PlatformIcon platformId={platform.id} shortName={platform.shortName} />
-            <span className="platform-name">{t(`platforms.${platform.id}`, language) || platform.name}</span>
-          </button>
-        ))}
-      </div>
+    <div className={`platform-tabs ${isMinimal ? 'minimal' : ''}`}>
+      {Object.values(PLATFORMS).map((platform) => (
+        <button
+          key={platform.id}
+          className={`platform-tab ${currentPlatform === platform.id ? 'active' : ''}`}
+          onClick={() => handleClick(platform.id)}
+          data-platform={platform.id}
+          style={{ '--platform-color': platform.color }}
+        >
+          <PlatformIcon platformId={platform.id} shortName={platform.shortName} />
+          <span className="platform-name">{t(`platforms.${platform.id}`, language) || platform.name}</span>
+        </button>
+      ))}
     </div>
   )
 }

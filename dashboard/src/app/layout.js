@@ -1,6 +1,5 @@
 import "./globals.css";
 import Providers from "./providers";
-import Navbar from "@/components/layout/Navbar";
 import Footer from "@/components/layout/Footer";
 
 export const metadata = {
@@ -13,7 +12,6 @@ export default function RootLayout({ children }) {
     <html lang="zh-CN">
       <body>
         <Providers>
-          <Navbar />
           <main className="main-content">
             {children}
           </main>
