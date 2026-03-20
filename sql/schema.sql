@@ -10,6 +10,9 @@ CREATE TABLE IF NOT EXISTS books (
     book_url TEXT NOT NULL,               -- 详情页链接 (唯一标识)
     reads BIGINT DEFAULT 0,               -- 阅读量
     chapters INTEGER DEFAULT 0,           -- 章节数
+    publication_date TEXT,                -- 出版时间 (字符串格式)
+    series TEXT,                          -- 系列
+    publisher TEXT,                       -- 出版商
     rating DECIMAL(3, 1),                 -- 评分
     review_count INTEGER DEFAULT 0,       -- 评论数
     status VARCHAR(20) DEFAULT 'Unknown', -- 状态

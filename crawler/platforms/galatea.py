@@ -289,7 +289,7 @@ class GalateaCrawler:
                 "chapters": chapters,
                 "rating": rating,
                 "review_count": review_count,
-                "publication_date": data.get('publishDate') or datetime.now().strftime('%Y-%m-%d'),
+                "publication_date": data.get('publishDate') or '',
                 "description": '\n\n'.join(data.get('descParts', [])),
                 "status": f"Age Rating: {data['ageText']}" if data['ageText'] else "18+",
                 "original_tags": data['tags'],

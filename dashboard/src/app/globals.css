@@ -806,11 +806,18 @@ body::after {
     transform: rotate(-180deg);
 }
 
-/* 修复 select option 在暗色主题下白色背景 */
-.filter-select option {
-    background-color: #1a1a2e;
-    color: var(--text-primary);
+/* 修复 select option 在各种主题下的显示 */
+.filter-select option,
+.filter-select-pro option {
+    background-color: #1a1a2e; /* 默认深色 */
+    color: white;
     padding: 8px;
+}
+
+[data-theme="light"] .filter-select option,
+[data-theme="light"] .filter-select-pro option {
+    background-color: #ffffff;
+    color: #0f171a;
 }
 
 .filter-tags {
@@ -2420,6 +2427,25 @@ body::after {
     max-height: calc(100vh - 110px);
     overflow-y: auto;
     scrollbar-width: thin;
+    transition: all var(--transition-normal);
+    box-shadow: var(--shadow-card);
+}
+
+/* 太阳模式（浅色）针对性优化 */
+[data-theme="light"] .tag-sidebar {
+    background: #ffffff;
+    border-color: rgba(0, 0, 0, 0.06);
+    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="light"] .tag-sidebar-item:hover {
+    background: #f1f5f9;
+    color: var(--primary);
+}
+
+[data-theme="light"] .tag-sidebar-item.active {
+    background: var(--primary);
+    color: white;
 }
 
 .tag-sidebar-title {

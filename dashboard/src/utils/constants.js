@@ -81,11 +81,12 @@ export const PLATFORMS = {
     id: 'global',
     name: 'Global',
     shortName: 'GL',
-    color: '#6366f1',
+    color: '#f59e0b', // 亮黄色/琥珀色，更醒目
     primaryMetric: 'global_score',
     defaultSort: 'global_score',
     allowedSorts: ['global_score', 'reads', 'trends_rise'],
     isVirtual: true,
+    icon: 'ranking', // 标识使用榜单图标
   },
 };
 

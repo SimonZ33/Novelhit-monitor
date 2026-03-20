@@ -107,6 +107,15 @@ class GoodNovelCrawler:
         logger.info("✅ Cookies 获取成功")
         await page.close()
 
+    async def init_browser(self):
+        """外部调用初始化接口"""
+        await self._init_browser_and_cookies()
+
+    async def close(self):
+        """外部调用关闭接口"""
+        if self.browser:
+            await self.browser.close()
+
     async def run(self):
         await self._init_browser_and_cookies()
         try:
@@ -217,9 +226,9 @@ class GoodNovelCrawler:
             safe_title = re.sub(r'[^a-zA-Z0-9]+', '-', book_name).strip('-')
             book_url = f"https://www.goodnovel.com/book/{safe_title}_{book_id}"
             
-            # 评分处理 (0-10 -> 0-5)
+            # 评分处理 (保持 10 分制原始分)
             rating_raw = float(r.get("ratings", 0) or 0)
-            rating = round(min(max(rating_raw, 0), 10) / 2, 1)
+            rating = round(min(max(rating_raw, 0), 10), 1)
 
             # 标签
             tags = r.get("labels", []) or []
@@ -274,12 +283,12 @@ class GoodNovelCrawler:
         if "rankings" not in CATEGORIES:
             return
         
-        logger.info("🏆 开始清除旧榜单数据，为覆盖更新做准备...")
+        # logger.info("🏆 开始清除旧榜单数据，为覆盖更新做准备...")
         
         # 先清除所有旧的 ranking 数据（覆盖更新策略）
-        self._delete_old_rankings()
+        # self._delete_old_rankings()
         
-        logger.info("✅ 旧榜单数据已清除，现在开始抓取新数据...")
+        # logger.info("✅ 旧榜单数据已清除，现在开始抓取新数据...")
         for ranking_name, url in CATEGORIES["rankings"].items():
             await self._scrape_ranking_via_page(ranking_name, url)
 
@@ -292,10 +301,10 @@ class GoodNovelCrawler:
             await page.goto(url, wait_until="domcontentloaded", timeout=15000)
             await StealthUtils.human_like_delay(2000, 3000)
             
-            # 滚动加载更多
-            for _ in range(3):
+            # 滚动加载更多 (由 3 次增加到 15 次以确保抓取 100 本)
+            for _ in range(15):
                 await page.evaluate("window.scrollBy(0, document.body.scrollHeight)")
-                await asyncio.sleep(1)
+                await asyncio.sleep(1.5)
 
             books_data = await page.evaluate("""() => {
                 const results = [];
@@ -387,7 +396,8 @@ class GoodNovelCrawler:
             records = []
             for b in books_data:
                 rating_raw = float(re.sub(r'[^0-9.]', '', b["rating_str"]) or 0)
-                rating = round(min(max(rating_raw, 0), 10) / 2, 1)
+                # 保持 10 分制原始分
+                rating = round(min(max(rating_raw, 0), 10), 1)
 
                 records.append({
                     "platform":        "goodnovel",
@@ -409,8 +419,25 @@ class GoodNovelCrawler:
                 })
             
             if records:
-                Database.bulk_upsert_books(records)
-                logger.info(f"  - 成功保存 {len(records)} 本榜单书籍")
+                id_map = Database.bulk_upsert_books(records)
+                logger.info(f"  - 成功保存 {len(records)} 本书籍基础信息")
+                
+                # 分离出排名信息写入新表
+                ranking_records = []
+                for r in records:
+                    clean_url = r['book_url'].split('?')[0]
+                    book_id = id_map.get(clean_url)
+                    if book_id:
+                        ranking_records.append({
+                            "book_id": book_id,
+                            "platform": "goodnovel",
+                            "category": f"Rankings-{ranking_name}",
+                            "rank_order": r["rank_order"]
+                        })
+                
+                if ranking_records:
+                    Database.bulk_upsert_rankings(ranking_records)
+                    logger.info(f"  - 成功同步 {len(ranking_records)} 条排名数据到新表")
                 # 异步爬取榜单TOP书籍的详情页（仅爬TOP3）
                 for r in records[:3]:
                     asyncio.create_task(self._fetch_and_update_details(r["book_url"]))
@@ -432,19 +459,24 @@ class GoodNovelCrawler:
                 await asyncio.sleep(1)  # 等待页面完全加载
                 
                 # 提取数据
-                review_count, tags = await self._extract_details_from_page(page)
+                details = await self._extract_details_from_page(page)
+                review_count = details.get('review_count', 0)
+                tags = details.get('tags', [])
+                rating = details.get('rating', 0.0)
+                description = details.get('description', '')
                 
                 # 更新数据库（在线程池中执行同步操作，避免异步冲突）
-                if review_count > 0 or tags:
+                if review_count > 0 or tags or rating > 0 or description:
                     book_id = re.search(r'_(\d+)/?$', book_url)
                     if book_id:
                         book_id = book_id.group(1)
-                        # 在线程池中运行数据库操作
-                        await asyncio.to_thread(
+                        loop = asyncio.get_running_loop()
+                        await loop.run_in_executor(
+                            None,
                             self._update_book_details_sync,
-                            book_id, review_count, tags
+                            book_id, review_count, tags, rating, description
                         )
-                        logger.info(f"  💾 详情页更新成功: reviews={review_count}, tags={len(tags)}")
+                        logger.info(f"  💾 详情页更新成功: reviews={review_count}, tags={len(tags)}, rating={rating:.1f}, desc_len={len(description)}")
                 
             except asyncio.TimeoutError:
                 logger.warning(f"  ⏱️ 详情页加载超时（25秒）: {book_url[-60:]}")
@@ -457,7 +489,7 @@ class GoodNovelCrawler:
                     except Exception:
                         pass  # 页面可能已关闭
 
-    def _update_book_details_sync(self, book_id: str, review_count: int, tags: list):
+    def _update_book_details_sync(self, book_id: str, review_count: int, tags: list, rating: float = 0.0, description: str = ""):
         """同步方式更新数据库（在线程池中执行）"""
         try:
             with Database.get_pool().connection() as conn:
@@ -467,6 +499,23 @@ class GoodNovelCrawler:
                             "UPDATE books SET review_count = %s WHERE platform = %s AND external_id = %s",
                             (review_count, "goodnovel", book_id)
                         )
+                    if rating > 0:
+                        cur.execute(
+                            "UPDATE books SET rating = %s WHERE platform = %s AND external_id = %s",
+                            (rating, "goodnovel", book_id)
+                        )
+                    if description:
+                        # 仅当数据库中没有描述或新描述更长时更新
+                        cur.execute(
+                            "SELECT description FROM books WHERE platform = %s AND external_id = %s",
+                            ("goodnovel", book_id)
+                        )
+                        res = cur.fetchone()
+                        if not res or not res[0] or len(description) > len(res[0]):
+                            cur.execute(
+                                "UPDATE books SET description = %s WHERE platform = %s AND external_id = %s",
+                                (description, "goodnovel", book_id)
+                            )
                     if tags:
                         # 合并标签
                         cur.execute(
@@ -491,33 +540,80 @@ class GoodNovelCrawler:
             details = await page.evaluate("""() => {
                 const result = {
                     review_count: 0,
+                    rating: 0,
+                    description: '',
                     tags: []
                 };
                 
-                // 1. 提取评论数 - 查找包含 "reviews" 的 span
-                const reviewSpans = Array.from(document.querySelectorAll('span')).filter(el => 
-                    el.textContent.toLowerCase().includes('reviews') || 
-                    el.textContent.toLowerCase().includes('review')
-                );
-                
-                for (const span of reviewSpans) {
-                    const text = span.textContent.trim();
-                    const match = text.match(/(\\d+[.,]?\\d*[KM]?)\\s*reviews?/i);
-                    if (match) {
-                        const numStr = match[1].replace(',', '').toUpperCase();
-                        let num = 0;
-                        if (numStr.includes('K')) {
-                            num = parseInt(numStr.replace('K', '')) * 1000;
-                        } else if (numStr.includes('M')) {
-                            num = parseInt(numStr.replace('M', '')) * 1000000;
-                        } else {
-                            num = parseInt(numStr);
+                // 1. 从 JSON-LD 提取 (最准确)
+                try {
+                    const jsonLds = Array.from(document.querySelectorAll('script[type="application/ld+json"]'));
+                    for (const ld of jsonLds) {
+                        try {
+                            const data = JSON.parse(ld.textContent);
+                            let agg = null;
+                            if (data['@type'] === 'AggregateRating') agg = data;
+                            else if (data['@type'] === 'Book' && data.aggregateRating) agg = data.aggregateRating;
+                            else if (Array.isArray(data)) {
+                                const bookItem = data.find(i => i['@type'] === 'Book' && i.aggregateRating);
+                                if (bookItem) agg = bookItem.aggregateRating;
+                            }
+
+                            if (agg) {
+                                const count = parseInt(agg.reviewCount || agg.ratingCount || 0);
+                                if (count > result.review_count) result.review_count = count;
+                                
+                                if (agg.ratingValue) {
+                                    let val = parseFloat(agg.ratingValue);
+                                    // 保持原始分 (10分制)
+                                    if (val > result.rating) result.rating = val;
+                                }
+
+                                if (agg.description && agg.description.length > result.description.length) {
+                                    result.description = agg.description;
+                                }
+                            }
+                        } catch(e) {}
+                    }
+                } catch (e) {}
+
+                // 2. 兜底逻辑：正则提取评论数
+                if (result.review_count === 0) {
+                    const spans = Array.from(document.querySelectorAll('span'));
+                    for (const span of spans) {
+                        const text = span.textContent.trim();
+                        const match = text.match(/(\\d+[.,]?\\d*[KM]?)\\s*reviews?/i);
+                        if (match) {
+                            const numStr = match[1].replace(',', '').toUpperCase();
+                            let num = 0;
+                            if (numStr.includes('K')) num = parseFloat(numStr.replace('K', '')) * 1000;
+                            else if (numStr.includes('M')) num = parseFloat(numStr.replace('M', '')) * 1000000;
+                            else num = parseFloat(numStr);
+                            if (num > result.review_count) result.review_count = num;
                         }
-                        if (num > result.review_count) result.review_count = num;
+                    }
+                }
+
+                // 3. 提取描述 (兜底)
+                if (!result.description) {
+                    const descSelectors = [
+                        'div.introduction', 
+                        'div.introduction-content', 
+                        'div.book-description',
+                        'div.description',
+                        '.synopsis',
+                        '#introduction'
+                    ];
+                    for (const s of descSelectors) {
+                        const el = document.querySelector(s);
+                        if (el && el.textContent.trim().length > 10) {
+                            result.description = el.textContent.trim();
+                            break;
+                        }
                     }
                 }
                 
-                // 2. 提取标签 - 查找 Synopsis 部分下的标签
+                // 4. 提取标签 - 查找 Synopsis 部分下的标签
                 const bidTitDiv = document.querySelector('div.bid_tit');
                 if (bidTitDiv) {
                     const h3s = bidTitDiv.querySelectorAll('h3');
@@ -535,10 +631,10 @@ class GoodNovelCrawler:
                 return result;
             }""")
             
-            return details.get("review_count", 0), details.get("tags", [])
+            return details
         except Exception as e:
             logger.warning(f"  ❌ 页面 JS 执行失败: {str(e)[:60]}")
-            return 0, []
+            return {"review_count": 0, "rating": 0, "tags": []}
 
 
 async def run():

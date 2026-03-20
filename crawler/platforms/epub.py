@@ -65,46 +65,75 @@ class EpubCrawler:
             logger.info("✅ Epub 爬虫任务全部完成")
 
     async def scrape_category(self, category_name, base_url, max_pages, min_reads=0):
-        """抓取分类的分页列表"""
+        """抓取分类的分页列表 (支持翻页或滚动)"""
         page = await self.context.new_page()
         total_saved = 0
         
         try:
-            for current_page in range(1, max_pages + 1):
-                url = base_url
-                if current_page > 1:
-                    url += f"&page={current_page}" if "?" in url else f"?page={current_page}"
+            # 检查是否为榜单页 (通常不支持标准翻页，需要滚动)
+            is_ranking = "/hottest/" in base_url
+            
+            if is_ranking:
+                logger.info(f"📜 检测到榜单页，使用滚动加载: {base_url}")
+                await page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
+                await StealthUtils.bypass_cloudflare_challenge(page)
                 
-                logger.info(f"🔗 正在访问 [第 {current_page} 页]: {url}")
-                await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                # 执行滚动加载 (模拟翻 3 页的效果，每页约 30-40 本)
+                # 我们滚动 5 次以获取足够的数据
+                for i in range(5):
+                    logger.info(f"  🔻 正在滚动加载榜单数据 ({i+1}/5)...")
+                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    await StealthUtils.human_like_delay(2000, 4000)
                 
-                # 检查并处理 Cloudflare 挑战
-                cf_passed = await StealthUtils.bypass_cloudflare_challenge(page)
-                if not cf_passed: break
-                
-                await StealthUtils.random_mouse_move(page)
-                
-                # 提取详情页链接
-                book_links = await page.evaluate("""() => {
-                    const links = Array.from(document.querySelectorAll('a[href*="/book/"]'));
-                    return [...new Set(links.map(a => a.href))].filter(h => !h.includes('/read/'));
-                }""")
-                
-                if not book_links: break
-
-                # 并发采集 (传入 min_reads 过滤)
-                valid_links = [l for l in book_links if l.split('?')[0] not in self.processed_urls]
-                if valid_links:
+                # 滚动完成后提取所有链接
+                book_links = await self._extract_links(page)
+                if book_links:
+                    valid_links = [l for l in book_links if l.split('?')[0] not in self.processed_urls]
                     saved = await self.scrape_details_concurrently(valid_links, category_name, min_reads)
                     total_saved += saved
                     for l in valid_links: self.processed_urls.add(l.split('?')[0])
-
-                # 翻页检测
-                if not await page.query_selector('.pagination .next, a[rel="next"]'): break
-                await StealthUtils.human_like_delay(2000, 5000)
+            
+            else:
+                # 常规分类页使用分页逻辑
+                for current_page in range(1, max_pages + 1):
+                    url = base_url
+                    if current_page > 1:
+                        connector = "&" if "?" in url else "?"
+                        url = f"{url}{connector}page={current_page}"
+                    
+                    logger.info(f"🔗 正在访问 [分类第 {current_page} 页]: {url}")
+                    await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    cf_passed = await StealthUtils.bypass_cloudflare_challenge(page)
+                    if not cf_passed: break
+                    
+                    await page.evaluate("window.scrollBy(0, 500)")
+                    await StealthUtils.human_like_delay(1000, 2000)
+                    
+                    book_links = await self._extract_links(page)
+                    if not book_links: break
+    
+                    valid_links = [l for l in book_links if l.split('?')[0] not in self.processed_urls]
+                    if valid_links:
+                        saved = await self.scrape_details_concurrently(valid_links, category_name, min_reads)
+                        total_saved += saved
+                        for l in valid_links: self.processed_urls.add(l.split('?')[0])
+    
+                    if not await page.query_selector('.pagination .next, a[rel="next"]'): break
+                    await StealthUtils.human_like_delay(2000, 5000)
 
         finally:
             await page.close()
+
+    async def _extract_links(self, page):
+        """统一提取书籍链接逻辑"""
+        return await page.evaluate("""() => {
+            let links = Array.from(document.querySelectorAll('.book-card a[href*="/book/"], .embla__slide a[href*="/book/"], .list-group-item a[href*="/book/"], .book-item a[href*="/book/"]'));
+            if (links.length === 0) {
+                links = Array.from(document.querySelectorAll('a[href*="/book/"]'));
+            }
+            return [...new Set(links.map(a => a.href))]
+                .filter(h => !h.includes('/read/') && !h.includes('/search') && h.split('/').length > 4);
+        }""")
 
     async def scrape_details_concurrently(self, book_urls, category_name, min_reads=0):
         """深入采集书籍详情"""
@@ -138,33 +167,50 @@ class EpubCrawler:
             # 提取元数据
             metadata = await page.evaluate("""() => {
                 const title = document.querySelector('h1')?.innerText?.trim() || '';
-                const author = document.querySelector('a[rel="author"]')?.innerText?.trim() || 'Unknown';
                 
-                // 元数据行 (例如: ML Broome · Views 25.2K · 2 months ago)
-                const metaText = document.querySelector('h1')?.parentElement?.innerText || '';
-                const metaParts = metaText.split('·').map(p => p.trim());
+                // 作者：尝试 rel="author" 或详情列表中的 Creator
+                let author = document.querySelector('a[rel="author"]')?.innerText?.trim();
+                if (!author) {
+                    const creatorEl = Array.from(document.querySelectorAll('.list-group-item'))
+                        .find(el => el.innerText.includes('Creator:'));
+                    author = creatorEl ? creatorEl.innerText.replace('Creator:', '').trim() : 'Unknown';
+                }
                 
-                // 阅读量
-                const readsPart = metaParts.find(p => p.includes('Views')) || '0';
-                const reads = readsPart.replace('Views', '').trim();
+                // 精确获取阅读量 (Views)
+                // 结构: <span class="text-secondary">Views <span>5.1K</span></span>
+                const viewsContainer = Array.from(document.querySelectorAll('span.text-secondary'))
+                    .find(el => el.innerText.includes('Views'));
+                const reads = viewsContainer?.querySelector('span')?.innerText?.trim() || '0';
                 
-                // 发布日期
-                const pubDate = metaParts.length > 2 ? metaParts[metaParts.length - 1] : '';
+                // 发布日期 (优先使用 time[datetime])
+                const timeEl = document.querySelector('time[datetime]');
+                let pubDate = timeEl ? timeEl.getAttribute('datetime') : '';
+                
+                if (!pubDate) {
+                    const dateEl = Array.from(document.querySelectorAll('.list-group-item'))
+                        .find(el => el.innerText.includes('Date:'));
+                    pubDate = dateEl ? dateEl.innerText.replace('Date:', '').trim() : '';
+                }
                 
                 // 封面
                 const cover = document.querySelector('img.img-thumbnail, .book-cover img')?.src || '';
-                const desc = document.querySelector('.book-description, #description')?.innerText?.trim() || '';
                 
-                // 章节数 (epub.pub 页面通常没有直接显示总章节，尝试寻找特定标识)
-                const chaptersEl = Array.from(document.querySelectorAll('div, span, li')).find(el => el.innerText.includes('Chapters'));
+                // 简介：epub.pub 详情页正文通常在 .fmt 类中
+                const descEl = document.querySelector('.fmt article, .fmt, .book-description, #description');
+                const desc = descEl?.innerText?.trim() || '';
+                
+                // 章节数
+                const chaptersEl = Array.from(document.querySelectorAll('.list-group-item'))
+                    .find(el => el.innerText.includes('Chapters') || el.innerText.includes('Table of Contents'));
                 const chapters = chaptersEl ? (chaptersEl.innerText.match(/\\d+/) || [0])[0] : 0;
 
                 // 评分
-                const ratingEl = document.querySelector('.rating-value, .score, .stars');
-                const rating = ratingEl ? (ratingEl.innerText.match(/\d+\.?\d*/) || [0])[0] : 0;
+                const ratingEl = document.querySelector('.star-rating + span, .rating-value, .score');
+                const rating = ratingEl ? (ratingEl.innerText.match(/\\d+\\.?\\d*/) || [0])[0] : 0;
 
-                // 评论数 (括号中的数字，例如 "(123)")
-                const reviewsEl = Array.from(document.querySelectorAll('span')).find(s => /^\(\d+\)$/.test(s.innerText.trim()));
+                // 评论数
+                const reviewsEl = Array.from(document.querySelectorAll('span'))
+                    .find(s => /^\\(\\d+\\)$/.test(s.innerText.trim()));
                 const reviews = reviewsEl ? reviewsEl.innerText.replace(/[()]/g, '').trim() : 0;
 
                 return { title, author, reads, cover, desc, chapters, rating, reviews, pubDate };
@@ -174,15 +220,22 @@ class EpubCrawler:
 
             # 转换数值
             reads = 0
-            r_str = metadata['reads'].upper().replace(' ', '')
+            # 改进后的解析逻辑：处理 "5.1K", "2.3M", "1,234 Views" 等
+            r_str = str(metadata.get('reads', '0')).upper().strip()
+            # 移除非数字、非小数点、非K/M的字符
+            r_clean = re.sub(r'[^0-9.KM]', '', r_str)
+            
             try:
-                if 'M' in r_str:
-                    reads = int(float(r_str.replace('M', '')) * 1000000)
-                elif 'K' in r_str:
-                    reads = int(float(r_str.replace('K', '')) * 1000)
+                if 'M' in r_clean:
+                    reads = int(float(r_clean.replace('M', '')) * 1000000)
+                elif 'K' in r_clean:
+                    reads = int(float(r_clean.replace('K', '')) * 1000)
                 else:
-                    reads = int(re.sub(r'[^0-9]', '', r_str) or 0)
-            except:
+                    # 处理带逗号或其他分隔符的纯数字
+                    num_only = re.sub(r'[^0-9]', '', r_clean)
+                    reads = int(num_only) if num_only else 0
+            except Exception as e:
+                logger.warning(f"⚠️ Failed to parse reads '{r_str}': {e}")
                 reads = 0
 
             return {

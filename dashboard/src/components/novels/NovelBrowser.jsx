@@ -9,6 +9,7 @@ import NovelGrid from '@/components/novels/NovelGrid';
 import TrendsBoard from '@/components/novels/TrendsBoard';
 import TagSidebar from '@/components/common/TagSidebar';
 import { t } from '@/utils/locales';
+import Icons from '@/utils/icons';
 import { PAGE_SIZE, PLATFORMS, PLATFORM_CATEGORIES, SORT_OPTIONS } from '@/utils/constants';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -24,10 +25,13 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
   const searchParams = useSearchParams();
 
   // 从 URL 读取初始状态
-  const platform = searchParams.get('p') || initialPlatform;
   const activeTag = searchParams.get('tag');
   const viewMode = searchParams.get('view') || 'grid';
   const page = parseInt(searchParams.get('page') || '1');
+  const isTagMode = !!activeTag;
+  
+  // Tag 模式下 p 缺失时默认为 null (全平台)，分类模式下默认为 initialPlatform
+  const platform = searchParams.get('p') || (isTagMode ? null : initialPlatform);
   
   const filters = {
     genre: searchParams.get('genre'),
@@ -35,15 +39,14 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
     category: searchParams.get('cat'),
     time: searchParams.get('time') || 'Daily',
     sort: searchParams.get('sort') || PLATFORMS[platform]?.defaultSort || 'reads',
-    order: searchParams.get('order') || null, // 新增
+    order: searchParams.get('order') || null,
     status: searchParams.get('status') || 'all',
-    updatedWithin: searchParams.get('updatedWithin') || 'all', // 新增
+    updatedWithin: searchParams.get('updatedWithin') || 'all',
   };
-
-  const isTagMode = !!activeTag;
 
   const queryParams = isTagMode
     ? {
+      platform: platform && platform !== 'all' ? platform : null,
       tag: activeTag,
       dimension: '1',
       sort: filters.sort,
@@ -124,13 +127,17 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
   };
 
   const handleTagSelect = (tag) => {
-    // 跨平台 Tag 模式，清除分类筛选与状态筛选（状态仅针对单平台生效）
+    // 跨平台 Tag 模式，应用默认设置：全平台、阅读量倒序、所有时间
     updateParams({
       tag: tag,
+      p: null, // 全平台
       cat: null,
       genre: null,
       type: null,
       status: 'all',
+      sort: 'reads', // 阅读量
+      order: null,   // 默认倒序
+      updatedWithin: 'all', // 所有时间
     });
   };
 
@@ -183,10 +190,10 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
     </span>
   ) : platform === 'global' ? (
     <span style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-      <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="black" fillOpacity="0.1" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: 'var(--global-color)' }}>
-         <circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
-      </svg>
-      {t('platforms.global', language) || 'Global Momentum Ranking'}
+      <Icons.ranking size={28} style={{ color: 'var(--platform-color, #f59e0b)' }} />
+      <span style={{ color: 'var(--platform-color, #f59e0b)', fontWeight: 'bold' }}>
+        {t('platforms.global', language) || 'Global Momentum Ranking'}
+      </span>
     </span>
   ) : (
     `${platform.charAt(0).toUpperCase() + platform.slice(1)} ${t('browser.trending', language)}`
@@ -231,6 +238,21 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
 
             {isTagMode && (
                 <div className="filter-row" style={{ gap: 'var(--spacing-lg)', marginBottom: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: 'var(--spacing-md)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-glass)' }}>
+                  <div className="filter-group-mini">
+                    <label className="filter-label-mini">{t('filters.platform', language) || 'Platform'}</label>
+                    <select
+                      className="filter-select-pro"
+                      value={platform || 'all'}
+                      onChange={(e) => updateParams({ p: e.target.value === 'all' ? null : e.target.value })}
+                      style={{ minWidth: '140px' }}
+                    >
+                      <option value="all">All Platforms</option>
+                      {Object.values(PLATFORMS).filter(p => !p.isVirtual).map(p => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  
                   <div className="filter-group-mini">
                     <label className="filter-label-mini">{t('filters.sortBy', language)}</label>
                     <select

@@ -69,7 +69,7 @@ export function formatNovel(row) {
                 }
                 return rawDate;
             }
-            return row.created_at ? new Date(row.created_at).toISOString().split('T')[0] : '';
+            return '';
         })(),
         updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : null,
         trendRate: row.trend_rate !== undefined && row.trend_rate !== null ? parseFloat(row.trend_rate) : 0,
@@ -452,13 +452,32 @@ export const getBookDetail = cache(async (id) => {
     const numericId = parseInt(id, 10);
     if (isNaN(numericId)) return null;
 
-    const res = await safeQuery('SELECT * FROM books WHERE id = $1', [numericId]);
-    const rows = res.rows;
+    const [bookRes, snapshotsRes] = await Promise.all([
+        safeQuery('SELECT * FROM books WHERE id = $1', [numericId]),
+        safeQuery(`
+            SELECT reads, rating, review_count, scraped_at 
+            FROM book_snapshots 
+            WHERE book_id = $1 
+            AND scraped_at >= NOW() - INTERVAL '90 days'
+            ORDER BY scraped_at ASC
+        `, [numericId])
+    ]);
+
+    const rows = bookRes.rows;
     if (rows.length === 0) return null;
 
     const book = formatNovel(rows[0]);
     book.category = rows[0].category;
     book.url = rows[0].book_url;
+    
+    // 注入历史快照数据用于走势图
+    book.history = snapshotsRes.rows.map(s => ({
+        reads: s.reads,
+        rating: s.rating,
+        review_count: s.review_count,
+        scrapedAt: s.scraped_at.toISOString()
+    }));
+
     return book;
 });
 

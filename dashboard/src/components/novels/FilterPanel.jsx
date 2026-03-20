@@ -47,15 +47,29 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                   onClick={() => onViewModeChange && onViewModeChange('grid')}
                 >
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline mr-1"><rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect><rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect></svg>
-                  Grid
+                  {t('filters.viewNormal', language)}
                 </button>
                 <button 
                   className={`view-mode-btn ${viewMode === 'trends' ? 'active trends' : ''}`}
                   onClick={() => onViewModeChange && onViewModeChange('trends')}
                 >
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline mr-1"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
-                  Trends
+                  {t('filters.viewTrends', language)}
                 </button>
+            </div>
+            
+            <div className="filter-group-mini" style={{ gridColumn: 'span 2' }}>
+              <label className="filter-label-mini">{t('filters.platform', language) || 'Platform'}</label>
+              <select
+                className="filter-select-pro"
+                value={currentPlatform || 'all'}
+                onChange={(e) => onViewModeChange && onViewModeChange(viewMode, e.target.value === 'all' ? null : e.target.value)}
+              >
+                <option value="all">All Platforms</option>
+                {Object.values(PLATFORMS).filter(p => !p.isVirtual).map(p => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </select>
             </div>
 
             <div className="filter-group-mini" style={{ gridColumn: 'span 2' }}>
@@ -107,7 +121,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                   onChange={(e) => onFilterChange({ status: e.target.value })}
                 >
                   {STATUS_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>
+                    <option key={option.value} value={option.value} style={{ backgroundColor: 'var(--bg-card)', color: 'var(--text-primary)' }}>
                       {t(option.t, language)}
                     </option>
                   ))}

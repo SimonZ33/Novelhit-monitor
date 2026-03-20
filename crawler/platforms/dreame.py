@@ -62,8 +62,8 @@ class DreameCrawler:
             # 处理 Rankings
             rankings = DREAME_CONFIG["categories"].get("rankings", {})
             if rankings:
-                logger.info("🏆 开始清除旧榜单数据，为覆盖更新做准备...")
-                self._delete_old_rankings()
+                # logger.info("🏆 开始清除旧榜单数据，为覆盖更新做准备...")
+                # self._delete_old_rankings()
                 
                 for name, url in rankings.items():
                     logger.info(f"🏆 处理榜单: {name}")
@@ -211,8 +211,24 @@ class DreameCrawler:
                     results = await asyncio.gather(*tasks)
                     valid_results = [r for r in results if r]
                     if valid_results:
-                        count = Database.bulk_upsert_books(valid_results)
-                        total_books += count
+                        id_map = Database.bulk_upsert_books(valid_results)
+                        total_books += len(id_map)
+                        
+                        # 如果是排行榜，同步到榜单表
+                        if is_ranking:
+                            ranking_records = []
+                            for r in valid_results:
+                                clean_url = r['book_url'].split('?')[0]
+                                bid = id_map.get(clean_url)
+                                if bid:
+                                    ranking_records.append({
+                                        "book_id": bid,
+                                        "platform": "dreame",
+                                        "category": full_category,
+                                        "rank_order": r.get("rank_order", 0)
+                                    })
+                            if ranking_records:
+                                Database.bulk_upsert_rankings(ranking_records)
                 
                 logger.info(f"  ✅ 第 {current_page} 页处理完成，累计入库: {total_books}")
                 

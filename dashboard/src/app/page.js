@@ -21,13 +21,16 @@ import NovelBrowser from '@/components/novels/NovelBrowser';
 export const revalidate = 1800;
 
 export default async function Home({ searchParams }) {
+  // Next.js 15: searchParams 是一个 Promise，需要 await
+  const params = await searchParams;
+  
   // 从 URL 参数中提取初始抓取条件
-  const platform = searchParams.p || 'amazon';
-  const tag = searchParams.tag || searchParams.cat || null;
-  const dimension = searchParams.tag ? '1' : '0';
-  const sort = searchParams.sort || (PLATFORMS[platform]?.defaultSort || 'reads');
-  const status = searchParams.status || 'all';
-  const page = parseInt(searchParams.page || '1');
+  const platform = params.p || 'amazon';
+  const tag = params.tag || params.cat || null;
+  const dimension = params.tag ? '1' : '0';
+  const sort = params.sort || (PLATFORMS[platform]?.defaultSort || 'reads');
+  const status = params.status || 'all';
+  const page = parseInt(params.page || '1');
 
   let initialBooks = { books: [], total: 0, limit: 30, offset: 0 };
   let platforms = {};

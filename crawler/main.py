@@ -187,7 +187,8 @@ if __name__ == "__main__":
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
-        logger.info("\n⚠️ 用户中断,爬虫已停止")
+        logger.info("\n⚠️ 用户中断, 正在安全关闭...")
+        # 给一点时间让 finally 块执行（如数据库关闭）
         sys.exit(0)
     except Exception as e:
         logger.error(f"\n❌ 爬虫运行失败: {e}")

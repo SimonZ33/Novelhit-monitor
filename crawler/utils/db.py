@@ -37,10 +37,12 @@ class Database:
             
             # 使用 ConnectionPool 管理连接，支持多线程/异步环境
             # 增加 connect_timeout 避免长时间挂起
+            # 增加 max_idle 和 max_lifetime 以应对长耗时抓取任务
             cls._pool = ConnectionPool(dsn, min_size=1, max_size=10, kwargs={
                 "autocommit": True,
-                "connect_timeout": 10
-            })
+                "connect_timeout": 15,
+                "prepare_threshold": None # 显式禁用 prepare 以兼容更多云数据库环境
+            }, max_idle=30, max_lifetime=1800)
             
             # 注册清理函数，确保程序退出时关闭连接池
             atexit.register(cls.close_pool)
@@ -152,7 +154,7 @@ class Database:
             standard_tags = EXCLUDED.standard_tags,
             votes = EXCLUDED.votes,
             is_completed = EXCLUDED.is_completed,
-            rank_order = EXCLUDED.rank_order,
+            rank_order = CASE WHEN EXCLUDED.rank_order > 0 THEN EXCLUDED.rank_order ELSE books.rank_order END,
             series = EXCLUDED.series,
             publication_date = EXCLUDED.publication_date,
             publisher = EXCLUDED.publisher,
@@ -172,30 +174,62 @@ class Database:
     @classmethod
     def bulk_upsert_books(cls, books_list):
         """
-        批量插入或更新书籍信息
-        注意：psycopg3 不再支持 extras.execute_values，这里使用循环单条插入以确保最大兼容性和错误隔离。
-        虽然速度稍慢，但在爬虫场景下（几百条数据）完全可接受，且能防止单条数据错误导致整批失败。
+        批量插入或更新书籍信息，并返回 book_url -> internal_id 的映射
         """
         if not books_list:
-            return 0
+            return {}
             
-        success_count = 0
-        
+        book_id_map = {}
         for book in books_list:
             try:
                 # 简单预校验
                 if not book.get('title') or not book.get('book_url'):
                     continue
                 
-                # 直接调用已验证过的 upsert_book 方法
-                cls.upsert_book(book)
-                success_count += 1
+                # 直接调用已验证过的 upsert_book 方法，获取返回的 ID
+                bid = cls.upsert_book(book)
+                if bid:
+                    # 归一化 URL (去掉查询参数)
+                    clean_url = book['book_url'].split('?')[0]
+                    book_id_map[clean_url] = bid
             except Exception as e:
                 # 记录具体哪本书出错，但不中断整个流程
                 logger.warning(f"Failed to upsert book '{book.get('title', 'Unknown')}': {e}")
                 continue
                 
-        return success_count
+        return book_id_map
+
+    @classmethod
+    def bulk_upsert_rankings(cls, ranking_records):
+        """
+        批量更新书籍在具体榜单中的映射排名
+        ranking_records: list of dicts {book_id, platform, category, rank_order}
+        """
+        if not ranking_records:
+            return 0
+            
+        success_count = 0
+        sql = """
+        INSERT INTO book_rankings (book_id, platform, category, rank_order, captured_at)
+        VALUES (%(book_id)s, %(platform)s, %(category)s, %(rank_order)s, NOW())
+        ON CONFLICT (book_id, category) DO UPDATE SET
+            rank_order = EXCLUDED.rank_order,
+            captured_at = NOW();
+        """
+        try:
+            with cls.get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    for rec in ranking_records:
+                        try:
+                            cur.execute(sql, rec)
+                            success_count += 1
+                        except Exception as e:
+                            logger.warning(f"Failed to upsert ranking for book_id {rec.get('book_id')}: {e}")
+                            continue
+            return success_count
+        except Exception as e:
+            logger.error(f"bulk_upsert_rankings 整体出错: {e}")
+            return success_count
 
     @classmethod
     def _prepare_book_data(cls, book_data):

@@ -59,7 +59,10 @@ class MoboreaderCrawler:
             logger.error(f"❌ Moboreader 爬取异常: {e}", exc_info=True)
         finally:
             if self.browser:
-                await self.browser.close()
+                try:
+                    await self.browser.close()
+                except Exception:
+                    pass # 防止退出时 loop 已经关闭导致的异常
 
     async def _crawl_category(self, category_name: str, url: str, is_ranking: bool = False):
         """分类/榜单抓取逻辑"""
@@ -78,9 +81,11 @@ class MoboreaderCrawler:
                         await btn.click()
                         await asyncio.sleep(2) # 等待渲染
                         
+                        
                     max_target = 50 # Ranking 固定 50
                     books_brief = await self._discover_books_brief(page, max_target)
-                    await self._process_books(books_brief, full_category_name)
+                    full_name = f"{category_name}-{t_filter}"
+                    await self._process_books(books_brief, full_name)
             else:
                 # 针对 Genre，直接下拉滚动抓取 100 本
                 max_target = 100 # Genre 固定 100
@@ -98,9 +103,16 @@ class MoboreaderCrawler:
         scroll_count = 0
         visited_urls = set()
         
+        start_time = asyncio.get_event_loop().time()
+        
         while len(books) < max_count and scroll_count < 20:
+            # 检查总时长，防止单个分类卡死
+            if asyncio.get_event_loop().time() - start_time > 300: # 5分钟发现上限
+                logger.warning("  ⚠️ Discovery timeout reached (5 mins), proceeding with what we found.")
+                break
             # 提取当前页面所有链接
-            elements = await page.locator("a[href^='/bookDetail/']").all()
+            # 提取当前页面所有链接 - 优化选择器并限制范围
+            elements = await page.locator(".book-item a[href^='/bookDetail/'], .list-item a[href^='/bookDetail/'], a[href^='/bookDetail/']").all()
             new_on_scroll = 0
             
             for el in elements:
@@ -166,10 +178,19 @@ class MoboreaderCrawler:
         async with self.semaphore:
             page = await self.context.new_page()
             try:
-                # 显式等待，Moboreader 详情页加载较慢且有水合
+                # 增加重试逻辑与更长的超时
                 logger.debug(f"    📖 Fetching detail: {url}")
-                resp = await page.goto(url, wait_until="networkidle", timeout=60000)
-                
+                resp = None
+                for attempt in range(3):
+                    try:
+                        resp = await page.goto(url, wait_until="networkidle", timeout=120000)
+                        if resp and resp.status == 200:
+                            break
+                    except Exception as e:
+                        if attempt == 2: raise e
+                        logger.warning(f"      Retrying ({attempt+1}/3) for {url} due to: {e}")
+                        await asyncio.sleep(5)
+
                 if not resp or resp.status != 200:
                     logger.warning(f"  ❌ URL {url} load failed (Status: {resp.status if resp else 'No Resp'})")
                     return None
@@ -284,7 +305,11 @@ class MoboreaderCrawler:
                 logger.warning(f"  ⚠️ 解析书籍失败 ({url}): {e}")
                 return None
             finally:
-                await page.close()
+                try:
+                    if not page.is_closed():
+                        await page.close()
+                except Exception:
+                    pass
 
     async def _get_text(self, page: Page, selector: str) -> str:
         try:

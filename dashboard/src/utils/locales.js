@@ -29,6 +29,9 @@ export const locales = {
             statusOngoing: 'Ongoing',
             quickFilter: 'Category/Tag Quick Filter',
             platformCategory: 'Category',
+            platform: 'Platform',
+            categories: 'Categories',
+            subsets: 'Subsets',
             // Sort Options
             sortReads: 'Reads',
             sortRating: 'Rating',
@@ -47,6 +50,8 @@ export const locales = {
             time48h: 'Last 48 Hours',
             time3d: 'Last 3 Days',
             time7d: 'Last 7 Days',
+            viewNormal: 'Normal',
+            viewTrends: 'Trends',
         },
         // Novel Stats/Labels
         stats: {
@@ -63,6 +68,7 @@ export const locales = {
             platform: 'Platform',
             category: 'Category',
             publisher: 'Publisher',
+            trend90d: 'Trend (90D)',
         },
         // Sections
         sections: {
@@ -243,6 +249,9 @@ export const locales = {
             statusOngoing: '连载中',
             quickFilter: '分类/Tag 快速筛选',
             platformCategory: '分类',
+            platform: '平台筛选',
+            categories: '官方分类',
+            subsets: '子分类',
             sortReads: '阅读量',
             sortRating: '评分',
             sortChapters: '章节数',
@@ -260,6 +269,8 @@ export const locales = {
             time48h: '过去 48 小时',
             time3d: '过去 3 天',
             time7d: '过去 7 天',
+            viewNormal: '常规视图',
+            viewTrends: '趋势排行',
         },
         stats: {
             reads: '阅读量',
@@ -275,6 +286,7 @@ export const locales = {
             platform: '平台',
             category: '分类',
             publisher: '出版商',
+            trend90d: '近三月趋势',
         },
         sections: {
             synopsis: '小说简介',

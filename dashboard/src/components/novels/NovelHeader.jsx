@@ -5,6 +5,7 @@ import { t } from '@/utils/locales'
 import { useLanguage } from '../../context/LanguageContext'
 import Icons from '@/utils/icons'
 import { getGradientStyle } from '@/utils/design'
+import Sparkline from './Sparkline'
 
 /**
  * 判断封面 URL 是否有效
@@ -31,6 +32,17 @@ export default function NovelHeader({ novel }) {
     const coverUrl = novel.cover;
     const isCoverValid = isValidCover(coverUrl) && !imgError;
     const gradientStyle = getGradientStyle(novel.title);
+
+    // 计算趋势增长率 (最近 vs 最早)
+    const calculateTrend = () => {
+        if (!novel.history || novel.history.length < 2) return null;
+        const first = novel.history[0].reads || novel.history[0].rating || 0;
+        const last = novel.history[novel.history.length - 1].reads || novel.history[novel.history.length - 1].rating || 0;
+        if (first === 0) return last > 0 ? 100 : 0;
+        return ((last - first) / first * 100).toFixed(1);
+    };
+
+    const trendRate = calculateTrend();
 
     return (
         <div className="detail-header">
@@ -76,12 +88,25 @@ export default function NovelHeader({ novel }) {
 
             <div className="detail-info">
                 <h1 className="detail-title font-heading-pro">{novel.title}</h1>
-                <div className="detail-author-badge">
-                    <div className="author-icon-wrapper">
-                        <Icons.user size={14} />
+                
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: 'var(--spacing-md)' }}>
+                    <div className="detail-author-badge" style={{ marginBottom: 0 }}>
+                        <div className="author-icon-wrapper">
+                            <Icons.user size={14} />
+                        </div>
+                        <span className="author-label">{t('stats.author', language)}:</span>
+                        <span className="author-name">{novel.author}</span>
                     </div>
-                    <span className="author-label">{t('stats.author', language)}:</span>
-                    <span className="author-name">{novel.author}</span>
+
+                    {novel.category && (
+                        <div className="detail-author-badge" style={{ marginBottom: 0, background: 'rgba(255,255,255,0.05)', border: '1px solid var(--border-glass)' }}>
+                            <div className="author-icon-wrapper" style={{ background: 'var(--accent-primary)' }}>
+                                <Icons.grid size={14} />
+                            </div>
+                            <span className="author-label">{t('stats.category', language)}:</span>
+                            <span className="author-name">{t(`categories.${novel.category}`, language) || novel.category}</span>
+                        </div>
+                    )}
                 </div>
 
                 {/* 统计数据行 - 纵向排列 (数值在上，标签在下) */}
@@ -108,7 +133,43 @@ export default function NovelHeader({ novel }) {
                     </div>
                 </div>
 
-                {/* 第一行元数据: 发布日期与出版商 */}
+                {/* 趋势图展示区 */}
+                {novel.history && novel.history.length > 0 && (
+                    <div className="demo-trend-area" style={{ 
+                        marginTop: 'var(--spacing-md)',
+                        padding: '12px 16px',
+                        background: 'rgba(255,255,255,0.03)',
+                        borderRadius: 'var(--radius-md)',
+                        border: '1px solid var(--border-glass)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '24px'
+                    }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                <Icons.activity size={12} /> {t('stats.trend90d', language)}
+                            </span>
+                            {trendRate !== null && (
+                                <span style={{ 
+                                    fontSize: '0.9rem', 
+                                    fontWeight: '700', 
+                                    color: trendRate >= 0 ? '#f87171' : '#34d399',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '4px'
+                                }}>
+                                    {trendRate >= 0 ? '↑' : '↓'} {Math.abs(trendRate)}%
+                                </span>
+                            )}
+                        </div>
+                        <div style={{ flex: 1, height: '40px', maxWidth: '200px' }}>
+                            <Sparkline data={novel.history} platform={novel.platform} width={200} height={40} />
+                        </div>
+                    </div>
+                )}
+
+                {/* 元数据行: 发布日期与出版商 */}
                 <div className="demo-meta-row" style={{ marginTop: 'var(--spacing-md)', display: 'flex', flexWrap: 'wrap', gap: 'var(--spacing-md)' }}>
                     {novel.publishDate && (
                         <div className="demo-meta-item">

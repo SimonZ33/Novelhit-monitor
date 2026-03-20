@@ -10,6 +10,7 @@ import { useLanguage } from '../../context/LanguageContext';
  */
 export default function TagSidebar({ activeTag, onTagSelect }) {
     const { language } = useLanguage();
+
     return (
         <aside className="tag-sidebar">
             <h3 className="tag-sidebar-title">

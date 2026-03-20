@@ -319,9 +319,18 @@ class AmazonCrawler:
                 dt = await page.evaluate(
                     "() => document.querySelector('#detailBullets_feature_div, #productDetailsTable')?.innerText || ''"
                 )
-                m = re.search(r"Publication date\s*[:：]\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})", dt)
-                if m:
-                    details["publication_date"] = m.group(1)
+                # 支持多种格式: "March 19, 2026", "Mar 19, 2026", "19 Mar 2026", "2026-03-19"
+                patterns = [
+                    r"Publication date\s*[:：]\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
+                    r"Publication date\s*[:：]\s*(\d{1,2}\s+[A-Z][a-z]+\s+\d{4})",
+                    r"Publication date\s*[:：]\s*(\d{4}-\d{2}-\d{2})",
+                    r"Release date\s*[:：]\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})"
+                ]
+                for pattern in patterns:
+                    m = re.search(pattern, dt, re.IGNORECASE)
+                    if m:
+                        details["publication_date"] = m.group(1).strip()
+                        break
 
             # ── 出版商 ────────────────────────────────────────
             pub_el = await page.query_selector(

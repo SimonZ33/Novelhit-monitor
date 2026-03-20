@@ -269,7 +269,8 @@ class JoyreadCrawler:
                     category: '',
                     status: '',
                     tags: [], // 存储多标签
-                    is_completed: false
+                    is_completed: false,
+                    publication_date: ''
                 };
                 
                 // 1. 标题 (Surrogate for Alpha Dom)
@@ -332,6 +333,12 @@ class JoyreadCrawler:
                     if (t && !result.tags.includes(t)) result.tags.push(t);
                 });
 
+                // 7. 出版日期 (Heuristic)
+                const allText = document.body.innerText;
+                const pubMatch = allText.match(/(?:Updated|Published|Released) on\s*[:：]?\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})/i) || 
+                                allText.match(/(?:Updated|Published|Released)\s*[:：]\s*(\d{4}-\d{2}-\d{2})/i);
+                if (pubMatch) result.publication_date = pubMatch[1].trim();
+
                 return result;
             }""")
             
@@ -361,6 +368,7 @@ class JoyreadCrawler:
                 ] + book_data_js.get('tags', [])),
                 "is_completed": book_data_js.get('is_completed', False),
                 "status": "Completed" if book_data_js.get('is_completed', False) else "Ongoing",
+                "publication_date": book_data_js.get('publication_date', ''),
                 "rank_order": 0
             }
             

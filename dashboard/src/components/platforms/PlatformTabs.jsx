@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import Icons from '@/utils/icons';
 import { PLATFORMS } from '@/utils/constants'
 import { t } from '@/utils/locales'
 import { useLanguage } from '../../context/LanguageContext'
@@ -9,10 +10,12 @@ import { useLanguage } from '../../context/LanguageContext'
  * 平台图标组件 - 恢复“站点封面图”样式的彩色徽标
  */
 function PlatformIcon({ platformId, shortName }) {
-  // 渲染带有站点缩写和对应背景色的徽标块
+  const platform = PLATFORMS[platformId];
+  const IconComponent = platform?.icon ? Icons[platform.icon] : null;
+
   return (
-    <div className="platform-tab-icon" style={{ backgroundColor: `var(--${platformId}-color)` }}>
-      {shortName}
+    <div className="platform-tab-icon" style={{ backgroundColor: platform?.color || `var(--${platformId}-color)` }}>
+      {IconComponent ? <IconComponent size={14} /> : shortName}
     </div>
   )
 }
