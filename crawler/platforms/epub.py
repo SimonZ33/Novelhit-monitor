@@ -37,9 +37,14 @@ class EpubCrawler:
         self.processed_urls = set()
         self.cookie_manager = CookieManager()
 
-    async def start(self):
+    async def run_rankings(self):
+        """仅运行排行榜同步"""
+        logger.info("🏆 启动 Epub 排行榜专项同步...")
+        await self.start(run_rankings_only=True)
+
+    async def start(self, run_rankings_only=False):
         """开始采集任务"""
-        logger.info("🚀 Epub 爬虫启动中...")
+        logger.info(f"🚀 Epub 爬虫启动中 (RankingOnly={run_rankings_only})...")
         async with async_playwright() as p:
             # 浏览器初始化
             self.browser, self.context = await StealthUtils.setup_stealth_context(p, headless=True, use_real_chrome=True)
@@ -51,6 +56,9 @@ class EpubCrawler:
             TagMatcher.load_rules()
 
             for category_name, config in CATEGORIES.items():
+                if run_rankings_only and category_name != "Rankings":
+                    continue
+                    
                 logger.info(f"📚 处理分类: {category_name} (Max Pages: {config['max_pages']}, Min Reads: {config['min_reads']})")
                 await self.scrape_category(
                     category_name,
@@ -62,7 +70,7 @@ class EpubCrawler:
                 await StealthUtils.human_like_delay(5000, 10000)
 
             if self.browser: await self.browser.close()
-            logger.info("✅ Epub 爬虫任务全部完成")
+            logger.info("✅ Epub 任务全部完成")
 
     async def scrape_category(self, category_name, base_url, max_pages, min_reads=0):
         """抓取分类的分页列表 (支持翻页或滚动)"""
@@ -213,7 +221,16 @@ class EpubCrawler:
                     .find(s => /^\\(\\d+\\)$/.test(s.innerText.trim()));
                 const reviews = reviewsEl ? reviewsEl.innerText.replace(/[()]/g, '').trim() : 0;
 
-                return { title, author, reads, cover, desc, chapters, rating, reviews, pubDate };
+                // 标签/分类 (Tags)
+                const tagEls = document.querySelectorAll('.genre-tags a, .tag-list a, a[href*="/genre/"], a[href*="/tag/"]');
+                const tags = Array.from(new Set(Array.from(tagEls).map(el => el.innerText.trim()).filter(Boolean)));
+
+                // 连载状态 (Completed/Ongoing)
+                const pageText = document.body.innerText;
+                const isCompleted = /(completed|finished)/i.test(pageText);
+                const status = isCompleted ? 'Completed' : 'Ongoing';
+
+                return { title, author, reads, cover, desc, chapters, rating, reviews, pubDate, tags, status };
             }""")
             
             if not metadata['title']: return None
@@ -251,11 +268,15 @@ class EpubCrawler:
                 "publication_date": metadata['pubDate'],
                 "chapters": int(metadata['chapters'] or 0),
                 "rating": float(metadata['rating'] or 0),
-                "status": "Completed",
+                "status": metadata.get('status', 'Completed'),
+                "is_completed": metadata.get('status', 'Completed') == 'Completed',
                 "description": metadata['desc'],
-                "is_completed": True
+                "original_tags": metadata.get('tags', []),
+                "standard_tags": TagMatcher.match([metadata['title'], metadata['desc']] + metadata.get('tags', [])),
             }
-        except: return None
+        except Exception as e:
+            logger.error(f"❌ Error in scrape_detail ({book_url}): {e}")
+            return None
         finally: await page.close()
 
 if __name__ == "__main__":

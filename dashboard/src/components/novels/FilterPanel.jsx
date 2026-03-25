@@ -181,7 +181,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                           if (typesList.length > 0) {
                             newType = typesList[0].id;
                             if (currentPlatform === 'moboreader') {
-                              newCategory = `${newType}-${newTime}`;
+                              newCategory = `Rankings-${newType}-${newTime}`;
                             } else if (['epub', 'galatea', 'joyread'].includes(currentPlatform)) {
                               newCategory = newType;
                             } else {
@@ -196,7 +196,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                           genre: newGenre,
                           type: newType,
                           category: newCategory,
-                          time: newGenre ? newTime : null
+                          time: newGenre === 'Rankings' ? (filters.time || 'Daily') : (newGenre ? newTime : null)
                         });
                       }}
                     >
@@ -250,7 +250,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                         categoryStr = filters.genre;
                       } else if (currentPlatform === 'moboreader') {
                         categoryStr = filters.genre === 'Rankings'
-                          ? `${type.id}-${filters.time || 'Daily'}`
+                          ? `Rankings-${type.id}-${filters.time || 'Daily'}`
                           : type.id;
                       } else if (['epub', 'galatea', 'joyread'].includes(currentPlatform)) {
                         // Direct ID for sub-categories on these platforms
@@ -286,7 +286,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                         const newTime = isDeselect ? 'Daily' : time;
                         onFilterChange({
                           time: newTime,
-                          category: `${filters.type || 'Most Sold'}-${newTime}`
+                          category: `Rankings-${filters.type || 'Most Sold'}-${newTime}`
                         });
                       }}
                     >

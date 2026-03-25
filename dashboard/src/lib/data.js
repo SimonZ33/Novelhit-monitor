@@ -77,9 +77,13 @@ export function formatNovel(row) {
         platform: row.platform,
         category: row.category,
         rank_order: row.rank_order || 0,
+        wordCount: row.word_count || 0,
         external_id: row.external_id || null, // 新增：保存原始排名序号
         url: row.book_url || '',
-        globalScore: row.global_score ? parseFloat(row.global_score).toFixed(1) : null,
+        globalScore: row.global_score ? Math.round(parseFloat(row.global_score) * 10) / 10 : null,
+        rankScore: row.rank_score ? Math.round(parseFloat(row.rank_score) * 10) / 10 : 0,
+        trendScore: row.trend_score ? Math.round(parseFloat(row.trend_score) * 10) / 10 : 0,
+        platformScore: row.platform_score ? Math.round(parseFloat(row.platform_score) * 10) / 10 : 0,
         platformRanks: row.platform_ranks || null,
         platformCount: row.platform_count || 1,
         originPlatform: row.origin_platform || null
@@ -152,8 +156,8 @@ export const getBooks = cache(async (params = {}) => {
         whereParts.push(`platform = $${queryValues.length}`);
     }
 
-    // 更新：状态筛选仅在选择特定平台时生效
-    if (platform && status && status !== 'all') {
+    // 更新：状态筛选现在支持全平台模式
+    if (status && status !== 'all') {
         if (status === 'completed') {
             whereParts.push(`(is_completed = true OR status = 'Completed')`);
         } else if (status === 'ongoing') {
@@ -215,7 +219,11 @@ export const getBooks = cache(async (params = {}) => {
                 // For GoodNovel/Wattpad/epub/galatea/etc.
                 // If tag contains hyphen or space, it's likely a full category string
                 const hasSeparator = tag.includes('-') || tag.includes(' ');
-                const isBigCategoryOnly = ['Novels', 'Short Stories', 'Rankings', 'Ranking', 'Hot', 'New', 'Genres', 'Categories', 'Top 10 in the US', 'Top 10'].includes(tag);
+                const isBigCategoryOnly = [
+                    'Novels', 'Short Stories', 'Rankings', 'Ranking', 'Hot', 'New', 
+                    'Genres', 'Categories', 'Top 10 in the US', 'Top 10', 'Hottest',
+                    'Most Sold', 'Most Read', 'Most Tipped'
+                ].includes(tag);
                 
                 if (isBigCategoryOnly && !hasSeparator) {
                     if (platform === 'moboreader' && tag === 'Genres') {
@@ -258,7 +266,7 @@ export const getBooks = cache(async (params = {}) => {
             whereParts.push(`category ILIKE $${queryValues.length + 1}`);
             queryValues.push(`%${type}%`);
         }
-    } else if (['goodnovel', 'dreame', 'moboreader', 'wattpad'].includes(platform)) {
+    } else if (platform !== 'amazon') {
         // Rankings logic: Use rank_order (physical position) for sorting
         const tagLower = (tag || '').toLowerCase();
         const typeLower = (type || '').toLowerCase();
@@ -269,7 +277,10 @@ export const getBooks = cache(async (params = {}) => {
                           tagLower.includes('most sold') || 
                           tagLower.includes('most tipped') ||
                           tagLower.includes('top 10') ||
-                          tagLower.includes('hottest');
+                          tagLower.includes('hottest') ||
+                          tagLower.includes('top rated') ||
+                          typeLower.includes('hottest') ||
+                          typeLower.includes('top rated');
 
         if (isRankings) {
             defaultSortField = 'rank_order';
@@ -278,10 +289,6 @@ export const getBooks = cache(async (params = {}) => {
             defaultSortField = 'reads';
             defaultSortOrder = 'DESC';
         }
-    } else if (['epub', 'galatea', 'joyread'].includes(platform)) {
-        // Force Reads DESC for these platforms
-        defaultSortField = 'reads';
-        defaultSortOrder = 'DESC';
     }
 
 
@@ -289,7 +296,14 @@ export const getBooks = cache(async (params = {}) => {
     let effectiveSortField = defaultSortField;
     let effectiveSortOrder = defaultSortOrder;
 
-    if (sort === 'reads') {
+    // 特殊逻辑：如果是排行榜分类，且有 platform，则强制使用 rank_order 排序
+    // 这样可以避免 URL 中默认带的 sort=reads 覆盖了榜单原始序号
+    const isExplicitSort = params.sort && params.sort !== '' && params.sort !== 'reads';
+    
+    if (defaultSortField === 'rank_order' && !isExplicitSort) {
+        effectiveSortField = 'rank_order';
+        effectiveSortOrder = 'ASC';
+    } else if (sort === 'reads') {
         effectiveSortField = 'reads';
         effectiveSortOrder = 'DESC';
     } else if (sort === 'trends_rise') {
@@ -349,9 +363,13 @@ export const getBooks = cache(async (params = {}) => {
                     MAX(trend_rate) as trend_rate,
                     COUNT(DISTINCT platform) as platform_count,
                     JSON_AGG(JSON_BUILD_OBJECT('p', platform, 'r', rank_order)) as platform_ranks,
-                    -- Global Score: (Rank Efficiency) + (Max Trend * 100) + (Multi-platform Bonus)
+                    -- 分项得分计算 (用于前端拆解)
+                    (100 - COALESCE(MIN(NULLIF(rank_order, 0)), 100)) as rank_score,
+                    LEAST(MAX(trend_rate) * 10, 100) as trend_score, 
+                    ((COUNT(DISTINCT platform) - 1) * 20) as platform_score,
+                    -- Global Score 总分汇总
                     (100 - COALESCE(MIN(NULLIF(rank_order, 0)), 100)) + 
-                    (MAX(trend_rate) * 100) + 
+                    LEAST(MAX(trend_rate) * 10, 100) + 
                     ((COUNT(DISTINCT platform) - 1) * 20) as global_score
                 FROM normalized_books
                 GROUP BY norm_title, norm_author
@@ -378,30 +396,83 @@ export const getBooks = cache(async (params = {}) => {
         };
     }
 
+    // --- 核心查询构建 (针对排行榜进行 JOIN 优化) ---
+    const isRankingsMode = (effectiveSortField === 'rank_order' || (tag && tag.toLowerCase().includes('rank')));
+    
+    let fromClause = 'books b';
+    let selectFields = `b.id, b.platform, b.title, b.author, b.cover_url, b.reads, b.chapters, b.word_count, b.rating, b.review_count, b.status, b.is_completed, b.updated_at, b.external_id, b.trend_rate, b.scraped_at`;
+    
+    if (isRankingsMode && platform && tag) {
+        fromClause = 'books b JOIN book_rankings r ON b.id = r.book_id';
+        // 排行榜模式下，使用 r.category 作为返回分类，确保一致性
+        selectFields = `b.id, b.platform, b.title, b.author, b.cover_url, b.reads, b.chapters, b.word_count, b.rating, b.review_count, b.status, b.is_completed, b.updated_at, b.external_id, b.trend_rate, b.scraped_at, r.category`;
+        selectFields += `, COALESCE(r.rank_order, b.rank_order) as rank_order`;
+        
+        // 别名注入：给 where 条件加上 b. 或 r. 前缀，解决 JOIN 后的列名冲突
+        whereParts = whereParts.map(p => {
+            let clean = p;
+            // 处理 category：对于排行榜模式，应指向映射表 r.category
+            clean = clean.replace(/category/g, 'r.category');
+            // 处理 platform：两个表都有，指向主表 b.platform
+            clean = clean.replace(/platform/g, 'b.platform');
+            // 处理 reads、is_completed、status、updated_at 等主表字段
+            clean = clean.replace(/is_completed/g, 'b.is_completed');
+            clean = clean.replace(/status/g, 'b.status');
+            clean = clean.replace(/updated_at/g, 'b.updated_at');
+            clean = clean.replace(/standard_tags/g, 'b.standard_tags');
+            
+            // 兜底补全：如果是一些单独存在的列如 title, description，在 JOIN 时也建议显式指定 b.
+            // 但如果已经带了 r. 或 b. 则跳过
+            if (!/^[rb]\./.test(clean) && (clean.includes('title') || clean.includes('description'))) {
+                clean = clean.replace(/title/g, 'b.title').replace(/description/g, 'b.description');
+            }
+            
+            return clean;
+        });
+    } else {
+        selectFields += `, b.category, b.rank_order`;
+    }
+
     const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
 
     // 并行获取总数和数据
-    const countQuery = safeQuery(`SELECT COUNT(*) FROM books ${whereClause}`, queryValues);
+    const countQuery = safeQuery(`SELECT COUNT(DISTINCT b.id) FROM ${fromClause} ${whereClause}`, queryValues);
 
     // 数据查询需要额外的排序和分页参数
     const dataValues = [...queryValues, limit, offset];
     const lIdx = dataValues.length - 1;
     const oIdx = dataValues.length;
 
-    // For external_id sorting, we cast to numeric to ensure proper rank ordering (1, 2, 11 instead of 1, 11, 2)
-    const orderByField = effectiveSortField === 'external_id' 
-        ? `CAST(NULLIF(external_id, '') AS NUMERIC)`
-        : effectiveSortField;
+    // --- Query Construction --- 
+    // If we're joining, use DISTINCT ON (b.id) to ensure each book only appears once
+    // with its best rank if it matches multiple categories.
+    let finalDataQueryString = ``;
+    if (isRankingsMode && platform && tag) {
+        finalDataQueryString = `
+            SELECT * FROM (
+                SELECT DISTINCT ON (b.id) ${selectFields}
+                FROM ${fromClause}
+                ${whereClause}
+                ORDER BY b.id, COALESCE(r.rank_order, b.rank_order) ASC
+            ) t
+            ORDER BY rank_order ${effectiveSortOrder} NULLS LAST
+            LIMIT $${lIdx} OFFSET $${oIdx}
+        `;
+    } else {
+        const orderByField = effectiveSortField === 'external_id' 
+            ? `CAST(NULLIF(b.external_id, '') AS NUMERIC)` 
+            : `b.${effectiveSortField}`;
+            
+        finalDataQueryString = `
+            SELECT ${selectFields}
+            FROM ${fromClause}
+            ${whereClause}
+            ORDER BY ${orderByField} ${effectiveSortOrder} NULLS LAST
+            LIMIT $${lIdx} OFFSET $${oIdx}
+        `;
+    }
 
-    // IMPORTANT: PostgreSQL doesn't support $ placeholders for column names or ASC/DESC keywords.
-    // We safely inject them here because effectiveSortField and effectiveSortOrder are controlled by our allow-list above.
-    const dataQuery = safeQuery(`
-        SELECT id, platform, title, author, cover_url, reads, chapters, rating, review_count, status, is_completed, updated_at, rank_order, external_id, trend_rate, scraped_at, category
-        FROM books 
-        ${whereClause}
-        ORDER BY ${orderByField} ${effectiveSortOrder} NULLS LAST
-        LIMIT $${lIdx} OFFSET $${oIdx}
-    `, dataValues);
+    const dataQuery = safeQuery(finalDataQueryString, dataValues);
 
     const [countRes, dataRes] = await Promise.all([countQuery, dataQuery]);
     const total = parseInt(countRes.rows[0].count);
@@ -510,90 +581,49 @@ export async function getRelatedBooks(currentBook, limit = 9) {
 
     try {
         const keywords = extractTitleKeywords(currentBook.title);
+        const tags = currentBook.tags || [];
         
-        // 1. 获取第一层：标题关键词匹配 (Top 3)
-        let layer1Books = [];
+        let keywordConditions = [];
+        let keywordValues = [];
+        
         if (keywords.length > 0) {
-            const keywordConditions = keywords.map((_, i) => `title ILIKE $${i + 2}`);
-            const layer1Query = `
-                SELECT * FROM books 
-                WHERE id != $1 
-                AND (${keywordConditions.join(' OR ')})
-                ORDER BY reads DESC, rating DESC NULLS LAST
-                LIMIT 3
-            `;
-            const layer1Res = await safeQuery(layer1Query, [currentBook.id, ...keywords.map(k => `%${k}%`)]);
-            layer1Books = layer1Res.rows;
+            keywordConditions = keywords.map((_, i) => `title ILIKE $${i + 6}`);
+            keywordValues = keywords.map(k => `%${k}%`);
         }
 
-        // 2. 获取第二层：同题材/标签匹配 (补齐剩余名额)
-        const layer1Ids = layer1Books.map(b => b.id);
-        const remainingLimit = limit - layer1Books.length;
-        
-        let layer2Books = [];
-        if (remainingLimit > 0) {
-            let whereParts = ['id != $1'];
-            let queryValues = [currentBook.id];
-            
-            // 排除第一层已经出现的书籍
-            if (layer1Ids.length > 0) {
-                whereParts.push(`id != ALL($2)`);
-                queryValues.push(layer1Ids);
-            }
+        const keywordSql = keywordConditions.length > 0 ? `(${keywordConditions.join(' OR ')})` : 'FALSE';
 
-            const currentIdx = queryValues.length;
-            let genreConditions = [];
-            
-            if (currentBook.category) {
-                queryValues.push(currentBook.category);
-                genreConditions.push(`category = $${queryValues.length}`);
-            }
-            if (currentBook.tags && currentBook.tags.length > 0) {
-                queryValues.push(currentBook.tags);
-                genreConditions.push(`standard_tags && $${queryValues.length}`);
-            }
+        const sql = `
+            SELECT *,
+                CASE 
+                    WHEN ${keywordSql} THEN 1
+                    WHEN category = $3 AND standard_tags && $4 THEN 2
+                    WHEN category = $3 OR standard_tags && $4 THEN 3
+                    ELSE 4
+                END as priority
+            FROM books
+            WHERE id != $1
+            AND (
+                ${keywordSql}
+                OR category = $3
+                OR standard_tags && $4
+                OR platform = $2
+            )
+            ORDER BY priority ASC, reads DESC, rating DESC NULLS LAST
+            LIMIT $5
+        `;
 
-            if (genreConditions.length > 0) {
-                whereParts.push(`(${genreConditions.join(' OR ')})`);
-                
-                const layer2Query = `
-                    SELECT * FROM books 
-                    WHERE ${whereParts.join(' AND ')}
-                    ORDER BY reads DESC, rating DESC NULLS LAST
-                    LIMIT $${currentIdx + (genreConditions.length > 0 ? genreConditions.length : 0) + 1}
-                `;
-                
-                // Fix query values indexing for limit
-                const finalValues = [...queryValues, remainingLimit];
-                const limitIdx = finalValues.length;
-                
-                const finalQuery = `
-                    SELECT * FROM books 
-                    WHERE ${whereParts.join(' AND ')}
-                    ORDER BY reads DESC, rating DESC NULLS LAST
-                    LIMIT $${limitIdx}
-                `;
-                
-                const layer2Res = await safeQuery(finalQuery, finalValues);
-                layer2Books = layer2Res.rows;
-            }
-        }
+        const params = [
+            currentBook.id, 
+            currentBook.platform, 
+            currentBook.category, 
+            tags, 
+            limit, 
+            ...keywordValues
+        ];
 
-        // 3. 合并结果并格式化
-        const allBooks = [...layer1Books, ...layer2Books];
-        
-        // 如果依然达不到 limit / 2，则用平台热门兜底
-        if (allBooks.length < 3) {
-            const fallbackRes = await safeQuery(`
-                SELECT * FROM books 
-                WHERE platform = $1 AND id != $2
-                ORDER BY reads DESC
-                LIMIT $3
-            `, [currentBook.platform, currentBook.id, limit]);
-            return fallbackRes.rows.map(formatNovel);
-        }
-
-        return allBooks.map(formatNovel);
+        const res = await safeQuery(sql, params);
+        return res.rows.map(formatNovel);
     } catch (error) {
         console.error('Error in getRelatedBooks:', error);
         return [];

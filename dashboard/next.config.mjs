@@ -5,16 +5,23 @@ const nextConfig = {
 
   // 图片优化配置
   images: {
-    // 禁用优化以解决“resolved to private ip”错误（常见于使用代理的环境）
+    // 启用直接加载以解决代理或内网访问外部源的问题
     unoptimized: true,
     remotePatterns: [
+      { protocol: 'https', hostname: '*.dreametech.com' },
+      { protocol: 'https', hostname: 'files.dreame.com' },
+      { protocol: 'https', hostname: '*.dreame.com' },
+      { protocol: 'https', hostname: '*.goodnovel.com' },
+      { protocol: 'https', hostname: 'img.novelhit.net' }, // GoodNovel CDN
+      { protocol: 'https', hostname: '*.moboreader.net' },
+      { protocol: 'https', hostname: '*.moboreader.com' },
+      { protocol: 'https', hostname: '*.galatea.com' },
+      { protocol: 'https', hostname: '*.wattpad.com' },
+      { protocol: 'https', hostname: '*.media-amazon.com' },
+      { protocol: 'https', hostname: '*.joyread.com' },
       {
         protocol: 'https',
-        hostname: '**',
-      },
-      {
-        protocol: 'http',
-        hostname: '**',
+        hostname: 'img.novelhit.monitor'
       }
     ],
     // 设置图片尺寸

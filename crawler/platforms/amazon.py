@@ -375,6 +375,20 @@ class AmazonCrawler:
                     f"评分: {details['rating']} | 评论: {details['review_count']}"
                 )
 
+            # ── 连载状态 ──────────────────────────────────────
+            # Amazon Kindle 通过系列名称或页面文本中的关键字判断是否完结
+            series_str = details.get("series", "").lower()
+            page_text = await page.evaluate("() => document.body.innerText")
+            is_completed = (
+                "complete series" in series_str
+                or "complete novel" in series_str
+                or "complete series" in page_text.lower()
+                or "complete collection" in page_text.lower()
+                or "the complete" in page_text.lower()[:500]
+            )
+            details["status"] = "Completed" if is_completed else "Ongoing"
+            details["is_completed"] = is_completed
+
         except Exception as e:
             logger.error(f"      ❌ 详情页解析异常 {asin}: {e}")
         finally:

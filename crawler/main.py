@@ -18,6 +18,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# 飞书机器人
+from crawler.utils.feishu import FeishuBot
+from crawler.utils.db import Database
+import time
+
 
 async def run_amazon():
     """运行Amazon爬虫"""
@@ -117,16 +122,56 @@ async def run_moboreader():
 
 async def run_all():
     """运行所有爬虫"""
+    start_time = time.time()
     logger.info("🚀 启动所有爬虫...")
-    await run_wattpad()
-    await run_amazon()
-    await run_epub()
-    await run_galatea()
-    await run_goodnovel()
-    await run_dreame()
-    await run_joyread()
-    await run_moboreader()
+    
+    platforms_stats = {}
+    
+    # 定义要运行的平台任务
+    tasks = [
+        ("Wattpad", run_wattpad),
+        ("Amazon", run_amazon),
+        ("Epub", run_epub),
+        ("Galatea", run_galatea),
+        ("GoodNovel", run_goodnovel),
+        ("Dreame", run_dreame),
+        ("Joyread", run_joyread),
+        ("Moboreader", run_moboreader),
+    ]
+    
+    for name, func in tasks:
+        try:
+            await func()
+            platforms_stats[name] = {"success": True, "count": "已更新"} # 这里可以进一步细化计数逻辑
+        except Exception as e:
+            logger.error(f"❌ {name} 任务异常: {e}")
+            platforms_stats[name] = {"success": False, "count": 0}
+
+    duration_sec = time.time() - start_time
+    duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
+    
     logger.info("✅ 所有爬虫完成")
+    
+    # 发送飞书通知
+    try:
+        # 简单统计数据
+        total_books = Database.fetch_one("SELECT COUNT(*) FROM books")[0]
+        detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
+        rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
+        
+        bot = FeishuBot()
+        summary = {
+            "status": "success",
+            "total_books": total_books,
+            "completion_rate": rate,
+            "duration": duration_str,
+            "platforms": platforms_stats
+        }
+        card = bot.generate_summary_card(summary)
+        bot.send_card(card)
+        logger.info("📢 飞书汇总通知已发送")
+    except Exception as e:
+        logger.error(f"❌ 发送飞书通知失败: {e}")
 
 
 def print_usage():

@@ -2,25 +2,14 @@
 
 import React from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import Image from 'next/image'
 import { formatNumber, formatRating } from '@/utils/formatters'
 import { t } from '@/utils/locales'
 import { useLanguage } from '../../context/LanguageContext'
 import { getGradientStyle } from '@/utils/design'
+import { isValidCover } from '@/utils/validators'
 
-/**
- * 判断封面 URL 是否有效
- */
-function isValidCover(url) {
-    if (!url) return false;
-    const lowerUrl = url.toLowerCase();
-    if (lowerUrl.includes('placeholder')) return false;
-    if (lowerUrl.includes('nocover')) return false;
-    if (lowerUrl.includes('no-cover')) return false;
-    if (lowerUrl.includes('default')) return false;
-    if (url.startsWith('data:')) return false;
-    return true;
-}
 
 /**
  * 通用书籍网格组件
@@ -31,6 +20,7 @@ function isValidCover(url) {
  * @param {string} emptyMessage - 空状态提示文字
  */
 export default function BookGrid({ title, icon, books, emptyMessage }) {
+    const router = useRouter();
     const { language } = useLanguage();
     const displayEmptyMessage = emptyMessage || t('sections.noData', language);
 
@@ -56,20 +46,20 @@ export default function BookGrid({ title, icon, books, emptyMessage }) {
             </h2>
             <div className="recommendations-grid">
                 {books.map((book) => (
-                    <RecItem key={book.id} book={book} language={language} />
+                    <RecItem key={book.id} book={book} language={language} router={router} />
                 ))}
             </div>
         </div>
     )
 }
 
-function RecItem({ book, language }) {
+function RecItem({ book, language, router }) {
     if (!book) return null;
 
     return (
         <div 
             className="rec-card" 
-            onClick={() => window.location.href = `/novels/${book.id}`} 
+            onClick={() => router.push(`/novels/${book.id}`)} 
             style={{ cursor: 'pointer' }}
         >
             <div className="rec-cover-mini">

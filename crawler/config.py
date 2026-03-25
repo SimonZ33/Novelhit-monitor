@@ -215,15 +215,21 @@ GOODNOVEL_CONFIG = {
             "Campus":   "https://www.goodnovel.com/stories/Campus-short-novels",   # 校园短篇
             "Steamy":   "https://www.goodnovel.com/stories/Steamy-short-novels",   # 热辣短篇
         },
-        # Rankings 榜单 (7个主题榜单)
+        # Rankings 榜单 (支持 type 筛选: 1-Popular, 2-Bestseller, 3-Top Rated, 4-New Trending)
         "rankings": {
-            "Werewolf":   "https://www.goodnovel.com/rankings/Werewolf",   # 狼人榜
-            "Romance":    "https://www.goodnovel.com/rankings/Romance",    # 言情榜
-            "CEO":        "https://www.goodnovel.com/rankings/CEO",        # CEO/总裁榜
-            "Marriage":   "https://www.goodnovel.com/rankings/Marriage",   # 婚姻榜
-            "Paranormal": "https://www.goodnovel.com/rankings/Paranormal", # 超自然榜
-            "Youth":      "https://www.goodnovel.com/rankings/Youth",      # 青春榜
-            "Erotica":    "https://www.goodnovel.com/rankings/Erotica",    # 情色榜
+            "Werewolf":   "https://www.goodnovel.com/rankings/Werewolf",
+            "Romance":    "https://www.goodnovel.com/rankings/Romance",
+            "CEO":        "https://www.goodnovel.com/rankings/CEO",
+            "Marriage":   "https://www.goodnovel.com/rankings/Marriage",
+            "Paranormal": "https://www.goodnovel.com/rankings/Paranormal",
+            "Youth":      "https://www.goodnovel.com/rankings/Youth",
+            "Erotica":    "https://www.goodnovel.com/rankings/Erotica",
+        },
+        "ranking_types": {
+            "Most Popular":  1,
+            "Best Sellers":  2,
+            "Top Rated":     3,
+            "New Trending":  4
         }
     }
 }
@@ -275,6 +281,7 @@ DREAME_CONFIG = {
             "YA Teenfiction":  "https://www.dreame.com/all-genres/8-ya-teenfiction.html",
             "New Adult":       "https://www.dreame.com/all-genres/79-newadult.html",
             "Chick Lit":       "https://www.dreame.com/all-genres/18-chicklit.html",
+            "Werewolf":        "https://www.dreame.com/all-genres/15-werewolf.html",
         },
         # Rankings 榜单 (1:1 还原)
         "rankings": {
@@ -284,6 +291,7 @@ DREAME_CONFIG = {
             "New Releases":   "https://www.dreame.com/ranking/6115.html",
             "Completed":      "https://www.dreame.com/ranking/6116.html",
             "Must Reads":     "https://www.dreame.com/ranking/6117.html",
+            "Top Lists":      "https://www.dreame.com/ranking/6118.html",
         }
     }
 }
@@ -303,12 +311,14 @@ MOBOREADER_CONFIG = {
             "Billionaire":     "https://www.moboreader.com/Books/Women/Billionaires",
             "Mafia":           "https://www.moboreader.com/Books/Women/Mafia",
             "Young Adult":     "https://www.moboreader.com/Books/Women/Young-Adult",
+            "Fantasy":         "https://www.moboreader.com/Books/Women/Fantasy",
         },
         # Rankings 榜单 (1:1 还原)
         "rankings": {
             "Most Sold":       "https://www.moboreader.com/ranking/Most-Sold",
             "Most Read":       "https://www.moboreader.com/ranking/Most-Read",
             "Most Tipped":     "https://www.moboreader.com/ranking/Most-Tipped",
+            "New Arrivals":    "https://www.moboreader.com/ranking/New-Arrivals",
         }
     }
 }

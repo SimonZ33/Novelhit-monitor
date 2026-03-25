@@ -5,6 +5,8 @@ from psycopg_pool import ConnectionPool
 from dotenv import load_dotenv
 import logging
 import atexit
+import time
+import asyncio
 
 # 加载环境变量
 # 尝试从 dashboard/.env.local 加载 (Next.js 项目结构)
@@ -35,14 +37,16 @@ class Database:
             if not dsn:
                 raise ValueError("未在环境变量中找到 DATABASE_URL")
             
-            # 使用 ConnectionPool 管理连接，支持多线程/异步环境
-            # 增加 connect_timeout 避免长时间挂起
-            # 增加 max_idle 和 max_lifetime 以应对长耗时抓取任务
-            cls._pool = ConnectionPool(dsn, min_size=1, max_size=10, kwargs={
+            # 降低 max_size 以防止 Supabase 免费版连接数超限导致 server closed connection
+            cls._pool = ConnectionPool(dsn, min_size=0, max_size=5, kwargs={
                 "autocommit": True,
                 "connect_timeout": 15,
+                "keepalives": 1,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 5,
                 "prepare_threshold": None # 显式禁用 prepare 以兼容更多云数据库环境
-            }, max_idle=30, max_lifetime=1800)
+            }, max_idle=2, max_lifetime=300)
             
             # 注册清理函数，确保程序退出时关闭连接池
             atexit.register(cls.close_pool)
@@ -131,18 +135,20 @@ class Database:
             reads, chapters, rating, review_count, status, description,
             original_tags, standard_tags, 
             votes, is_completed, rank_order,
-            series, publication_date, publisher,
+            series, publication_date, publisher, word_count,
             updated_at
         ) VALUES (
             %(platform)s, %(external_id)s, %(category)s, %(title)s, %(author)s, %(cover_url)s, %(book_url)s,
             %(reads)s, %(chapters)s, %(rating)s, %(review_count)s, %(status)s, %(description)s,
             %(original_tags)s, %(standard_tags)s,
             %(votes)s, %(is_completed)s, %(rank_order)s,
-            %(series)s, %(publication_date)s, %(publisher)s,
+            %(series)s, %(publication_date)s, %(publisher)s, %(word_count)s,
             NOW()
         )
-        ON CONFLICT (platform, book_url) DO UPDATE SET
-            external_id = EXCLUDED.external_id,
+        ON CONFLICT (platform, external_id) DO UPDATE SET
+            book_url = EXCLUDED.book_url,
+            title = EXCLUDED.title,
+            author = EXCLUDED.author,
             cover_url = EXCLUDED.cover_url,
             reads = EXCLUDED.reads,
             chapters = EXCLUDED.chapters,
@@ -155,64 +161,134 @@ class Database:
             votes = EXCLUDED.votes,
             is_completed = EXCLUDED.is_completed,
             rank_order = CASE WHEN EXCLUDED.rank_order > 0 THEN EXCLUDED.rank_order ELSE books.rank_order END,
+            -- 逻辑改进：如果新分类是榜单，则更新；如果原分类是榜单，则保留；否则按最新的来
+            category = CASE 
+                WHEN EXCLUDED.category ILIKE '%%Rankings%%' THEN EXCLUDED.category
+                WHEN books.category ILIKE '%%Rankings%%' THEN books.category
+                ELSE EXCLUDED.category
+            END,
             series = EXCLUDED.series,
             publication_date = EXCLUDED.publication_date,
             publisher = EXCLUDED.publisher,
+            word_count = EXCLUDED.word_count,
             updated_at = NOW()
         RETURNING id;
         """
+        for attempt in range(4):
+            try:
+                with cls.get_pool().connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(sql, formatted_data)
+                        result = cur.fetchone()
+                        book_id = result[0] if result else None
+                        
+                        if book_id:
+                            # 自动创建每日详细数据快照
+                            cls._create_snapshot_sync(cur, book_id, formatted_data)
+                        
+                        return book_id
+            except Exception as e:
+                err_msg = str(e).lower()
+                if attempt < 3 and ("couldn't get a connection" in err_msg or "closed the connection" in err_msg or "eof" in err_msg or "disconnected" in err_msg):
+                    logger.warning(f"upsert_book 连接重试 [{book_data.get('title', '未知')}], attempt {attempt+1}: {e}")
+                    time.sleep(1 + attempt * 2)
+                else:
+                    logger.error(f"upsert_book 出错 [{book_data.get('title', '未知')}]: {e}")
+                    raise
+
+    @classmethod
+    def _create_snapshot_sync(cls, cur, book_id, data):
+        """记录每日数据快照（用于趋势图）"""
         try:
-            with cls.get_pool().connection() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(sql, formatted_data)
-                    result = cur.fetchone()
-                    return result[0] if result else None
+            sql = """
+            INSERT INTO book_snapshots (book_id, reads, rating, review_count, snapshot_date)
+            VALUES (%s, %s, %s, %s, CURRENT_DATE)
+            ON CONFLICT (book_id, snapshot_date) DO UPDATE SET
+                reads = EXCLUDED.reads,
+                rating = EXCLUDED.rating,
+                review_count = EXCLUDED.review_count;
+            """
+            cur.execute(sql, (book_id, data['reads'], data['rating'], data['review_count']))
         except Exception as e:
-            logger.error(f"upsert_book 出错 [{book_data.get('title', '未知')}]: {e}")
-            raise
+            logger.warning(f"Failed to create snapshot for book {book_id}: {e}")
 
     @classmethod
     def bulk_upsert_books(cls, books_list):
-        """
-        批量插入或更新书籍信息，并返回 book_url -> internal_id 的映射
-        """
+        """批量插入或更新书籍信息，并返回 book_url -> internal_id 的映射"""
         if not books_list:
             return {}
             
         book_id_map = {}
+        processed_data = []
         for book in books_list:
-            try:
-                # 简单预校验
-                if not book.get('title') or not book.get('book_url'):
-                    continue
-                
-                # 直接调用已验证过的 upsert_book 方法，获取返回的 ID
-                bid = cls.upsert_book(book)
-                if bid:
-                    # 归一化 URL (去掉查询参数)
-                    clean_url = book['book_url'].split('?')[0]
-                    book_id_map[clean_url] = bid
-            except Exception as e:
-                # 记录具体哪本书出错，但不中断整个流程
-                logger.warning(f"Failed to upsert book '{book.get('title', 'Unknown')}': {e}")
+            if not book.get('title') or not book.get('book_url'):
                 continue
-                
-        return book_id_map
+            processed_data.append(cls._prepare_book_data(book))
+            
+        if not processed_data:
+            return {}
+
+        sql = """
+        INSERT INTO books (
+            platform, external_id, category, title, author, cover_url, book_url,
+            reads, chapters, rating, review_count, status, description,
+            original_tags, standard_tags, votes, is_completed, rank_order,
+            series, publication_date, publisher, word_count, updated_at
+        ) VALUES (
+            %(platform)s, %(external_id)s, %(category)s, %(title)s, %(author)s, %(cover_url)s, %(book_url)s,
+            %(reads)s, %(chapters)s, %(rating)s, %(review_count)s, %(status)s, %(description)s,
+            %(original_tags)s, %(standard_tags)s, %(votes)s, %(is_completed)s, %(rank_order)s,
+            %(series)s, %(publication_date)s, %(publisher)s, %(word_count)s, NOW()
+        )
+        ON CONFLICT (platform, external_id) DO UPDATE SET
+            book_url = EXCLUDED.book_url, title = EXCLUDED.title, cover_url = EXCLUDED.cover_url,
+            reads = EXCLUDED.reads, chapters = EXCLUDED.chapters, rating = EXCLUDED.rating,
+            review_count = EXCLUDED.review_count, status = EXCLUDED.status,
+            description = COALESCE(EXCLUDED.description, books.description),
+            original_tags = EXCLUDED.original_tags, standard_tags = EXCLUDED.standard_tags,
+            votes = EXCLUDED.votes, is_completed = EXCLUDED.is_completed,
+            rank_order = CASE WHEN EXCLUDED.rank_order > 0 THEN EXCLUDED.rank_order ELSE books.rank_order END,
+            category = CASE 
+                WHEN EXCLUDED.category ILIKE '%%Rankings%%' THEN EXCLUDED.category
+                WHEN books.category ILIKE '%%Rankings%%' THEN books.category
+                ELSE EXCLUDED.category
+            END,
+            series = EXCLUDED.series, publication_date = EXCLUDED.publication_date,
+            publisher = EXCLUDED.publisher, word_count = EXCLUDED.word_count, updated_at = NOW()
+        RETURNING id, book_url;
+        """
+
+        try:
+            with cls.get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    for data in processed_data:
+                        try:
+                            cur.execute(sql, data)
+                            res = cur.fetchone()
+                            if res:
+                                bid, burl = res
+                                clean_url = burl.split('?')[0]
+                                book_id_map[clean_url] = bid
+                                # 同步创建快照
+                                cls._create_snapshot_sync(cur, bid, data)
+                        except Exception as e:
+                            logger.warning(f"Failed to upsert book in batch: {e}")
+            return book_id_map
+        except Exception as e:
+            logger.error(f"Bulk upsert books error: {e}")
+            return book_id_map
 
     @classmethod
     def bulk_upsert_rankings(cls, ranking_records):
-        """
-        批量更新书籍在具体榜单中的映射排名
-        ranking_records: list of dicts {book_id, platform, category, rank_order}
-        """
+        """批量更新排行榜映射，共享连接以提升性能"""
         if not ranking_records:
             return 0
             
         success_count = 0
         sql = """
-        INSERT INTO book_rankings (book_id, platform, category, rank_order, captured_at)
-        VALUES (%(book_id)s, %(platform)s, %(category)s, %(rank_order)s, NOW())
-        ON CONFLICT (book_id, category) DO UPDATE SET
+        INSERT INTO book_rankings (book_id, platform, category, rank_order, ranking_date, captured_at)
+        VALUES (%(book_id)s, %(platform)s, %(category)s, %(rank_order)s, CURRENT_DATE, NOW())
+        ON CONFLICT (book_id, category, ranking_date) DO UPDATE SET
             rank_order = EXCLUDED.rank_order,
             captured_at = NOW();
         """
@@ -225,10 +301,9 @@ class Database:
                             success_count += 1
                         except Exception as e:
                             logger.warning(f"Failed to upsert ranking for book_id {rec.get('book_id')}: {e}")
-                            continue
             return success_count
         except Exception as e:
-            logger.error(f"bulk_upsert_rankings 整体出错: {e}")
+            logger.error(f"Bulk upsert rankings critical error: {e}")
             return success_count
 
     @classmethod
@@ -255,12 +330,14 @@ class Database:
         data['rank_order'] = int(data.get('rank_order', 0))
         
         # 布尔值处理
-        data['is_completed'] = bool(data.get('is_completed', False))
+        status_text = data.get('status', 'Unknown')
+        data['is_completed'] = bool(data.get('is_completed', False)) or (status_text == 'Completed')
         
         # 额外元数据
         data['series'] = str(data.get('series', ''))[:255]
         data['publication_date'] = str(data.get('publication_date', ''))[:100]
         data['publisher'] = str(data.get('publisher', ''))[:255]
+        data['word_count'] = max(0, int(data.get('word_count', 0)))
         
         # 状态对齐
         valid_statuses = ['Ongoing', 'Completed', 'Unknown']
@@ -290,20 +367,23 @@ class Database:
 
     @classmethod
     def delete_platform_books(cls, platform, category=None):
-        """删除指定平台（或特定分类）的书籍数据"""
-        if category:
-            sql = "DELETE FROM books WHERE platform = %s AND category = %s"
-            params = (platform, category)
-        else:
-            sql = "DELETE FROM books WHERE platform = %s"
-            params = (platform,)
-            
+        """仅清除指定排行榜的映射数据，不删除书籍本体以防止多榜交叉时数据丢失"""
         try:
-            cur = cls.execute(sql, params)
-            logger.info(f"✅ 已删除 {platform} ({category or '所有分类'}) 的 {cur.rowcount} 条数据")
-            return cur.rowcount
+            with cls.get_pool().connection() as conn:
+                with conn.cursor() as cur:
+                    # 同时删除排行榜映射表中的数据，确保 1-30 排名纯净
+                    if category:
+                        # 仅清除 book_rankings 里的该榜单排名
+                        cur.execute("DELETE FROM book_rankings WHERE platform = %s AND category = %s", (platform, category))
+                        # 注意：不建议在此处 DELETE FROM books，因为书籍可能同时属于多个榜单
+                        logger.info(f"✅ 已清理 {platform} ({category}) 的排行榜数据")
+                    else:
+                        cur.execute("DELETE FROM book_rankings WHERE platform = %s", (platform,))
+                        cur.execute("DELETE FROM books WHERE platform = %s", (platform,))
+                        logger.info(f"✅ 已清理 {platform} 的所有书籍及排行榜数据")
+            return True
         except Exception as e:
-            logger.error(f"❌ 删除 {platform} 数据失败: {e}")
+            logger.error(f"❌ 清理 {platform} 数据失败: {e}")
             raise
 
     @classmethod
@@ -363,7 +443,8 @@ class Database:
                     int(book.get('rank_order', 0)),
                     str(book.get('series', ''))[:255],
                     str(book.get('publication_date', ''))[:100],
-                    str(book.get('publisher', ''))[:255]
+                    str(book.get('publisher', ''))[:255],
+                    max(0, int(book.get('word_count', 0)))
                 )
                 validated_books.append(clean_tuple)
             except Exception as e:
@@ -393,7 +474,7 @@ class Database:
                         'description': row_data[12], 'original_tags': row_data[13], 'standard_tags': row_data[14],
                         'votes': row_data[15], 'is_completed': row_data[16], 'rank_order': row_data[17],
                         'series': row_data[18], 'publication_date': row_data[19],
-                        'publisher': row_data[20]
+                        'publisher': row_data[20], 'word_count': row_data[21]
                     }
                     cls.upsert_book(d)
                 

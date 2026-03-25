@@ -7,19 +7,7 @@ import Icons from '@/utils/icons'
 import { getGradientStyle } from '@/utils/design'
 import Sparkline from './Sparkline'
 
-/**
- * 判断封面 URL 是否有效
- */
-function isValidCover(url) {
-    if (!url) return false;
-    const lowerUrl = url.toLowerCase();
-    if (lowerUrl.includes('placeholder')) return false;
-    if (lowerUrl.includes('nocover')) return false;
-    if (lowerUrl.includes('no-cover')) return false;
-    if (lowerUrl.includes('default')) return false;
-    if (url.startsWith('data:')) return false;
-    return true;
-}
+import { isValidCover } from '@/utils/validators'
 
 /**
  * 小说详情页头部
@@ -127,6 +115,12 @@ export default function NovelHeader({ novel }) {
                         <div className="demo-stat-value">{(novel.reviews || novel.review_count) ? formatNumber(novel.reviews || novel.review_count) : '--'}</div>
                         <div className="demo-stat-label">{t('stats.reviews', language)}</div>
                     </div>
+                    {novel.wordCount > 0 && (
+                        <div className="demo-stat">
+                            <div className="demo-stat-value">{formatNumber(novel.wordCount)}</div>
+                            <div className="demo-stat-label">{t('stats.words', language)}</div>
+                        </div>
+                    )}
                     <div className="demo-stat">
                         <div className="demo-stat-value">{formatNumber(novel.votes)}</div>
                         <div className="demo-stat-label">{t('stats.votes', language)}</div>

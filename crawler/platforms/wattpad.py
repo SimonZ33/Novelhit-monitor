@@ -43,7 +43,13 @@ class WattpadCrawler:
         self.api_url_template = "https://www.wattpad.com/api/v3/stories/{id}"
         logger.info(f"🚀 Wattpad 混合爬虫初始化完成 (headless={headless})")
     
-    async def start(self):
+    async def run_rankings(self):
+        """仅运行排行榜同步"""
+        logger.info("🏆 启动 Wattpad 排行榜专项同步...")
+        # Wattpad 的特殊逻辑：直接调用核心采集，但限制分类组
+        await self.start(run_rankings_only=True)
+
+    async def start(self, run_rankings_only=False):
         """启动爬虫任务"""
         try:
             # 加载标签规则
@@ -61,6 +67,10 @@ class WattpadCrawler:
                 
                 categories_groups = WATTPAD_CONFIG.get("categories", {})
                 for group_name, genres in categories_groups.items():
+                    # 特殊逻辑：如果是排行榜模式，仅跑 special 组
+                    if run_rankings_only and group_name != "special":
+                        continue
+                        
                     for genre_name, url in genres.items():
                         # 构造完整的分类名称以匹配数据库
                         # 如果是 special 分类则直接使用名称，否则拼接如 "Romance Hot"
@@ -81,8 +91,24 @@ class WattpadCrawler:
                             
                             # 数据入库
                             if books:
-                                count = Database.bulk_upsert_books(books)
-                                logger.info(f"  💾 分类[{full_name}]: 成功入库 {count} 本详细数据")
+                                id_map = Database.bulk_upsert_books(books)
+                                logger.info(f"  💾 分类[{full_name}]: 成功入库 {len(id_map) if isinstance(id_map, dict) else 0} 本详细数据")
+                                
+                                # 同步写入 book_rankings 历史记录
+                                if isinstance(id_map, dict) and id_map:
+                                    ranking_records = []
+                                    for book in books:
+                                        book_id = id_map.get(book.get("book_url", "").split("?")[0])
+                                        if book_id and book.get("rank_order", 0) > 0:
+                                            ranking_records.append({
+                                                "book_id": book_id,
+                                                "platform": "wattpad",
+                                                "category": full_name,
+                                                "rank_order": book["rank_order"]
+                                            })
+                                    if ranking_records:
+                                        Database.bulk_upsert_rankings(ranking_records)
+                                        logger.info(f"  🏆 分类[{full_name}]: 成功写入 {len(ranking_records)} 条排名数据")
                         except Exception as e:
                             logger.error(f"❌ 采集分类 [{full_name}] 失败: {e}", exc_info=True)
                 
@@ -240,6 +266,7 @@ class WattpadCrawler:
                     # 提取元数据
                     book_data = {
                         'platform': 'wattpad',
+                        'external_id': str(data.get('id', '')),
                         'title': data.get('title', '').strip(),
                         'author': data.get('user', {}).get('name', 'Unknown'),
                         'book_url': data.get('url', f"https://www.wattpad.com/story/{data.get('id')}"),
@@ -269,11 +296,6 @@ class WattpadCrawler:
                 
         return books
 
-        # 如果是 New 类别，按阅读量重排
-        if is_new:
-            books.sort(key=lambda x: x['reads'], reverse=True)
-            for i, b in enumerate(books):
-                b['rank_order'] = i + 1
                 
         return books
 

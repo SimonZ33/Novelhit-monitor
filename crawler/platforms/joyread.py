@@ -37,6 +37,7 @@ class JoyreadCrawler:
     def __init__(self):
         self.browser = None
         self.context = None
+        self.captured_authors = {}  # novel_id -> author_name
 
     async def _init_browser(self):
         """启动 Playwright 浏览器"""
@@ -47,6 +48,10 @@ class JoyreadCrawler:
         
         self.browser, self.context = await StealthUtils.setup_stealth_context(pw, headless=headless)
         logger.info("✅ Joyread 隐身浏览器已启动")
+
+    async def run_rankings(self):
+        """仅运行排行榜同步 (Joyread 当前配置即榜单)"""
+        await self.run()
 
     async def run(self):
         """主爬虫入口"""
@@ -115,6 +120,11 @@ class JoyreadCrawler:
                                 if final_url not in book_urls:
                                     book_urls.add(final_url)
                                     logger.info(f"      📥 API 提取成功: {novel_name} ({novel_id})")
+                                
+                                # 同时记录作者 (如果有)
+                                author = novel.get("author_name") or novel.get("author")
+                                if author:
+                                    self.captured_authors[str(novel_id)] = author
                     except Exception as e:
                         logger.warning(f"      ⚠️ 解析 API ({url}) 失败: {e}")
 
@@ -276,6 +286,28 @@ class JoyreadCrawler:
                 // 1. 标题 (Surrogate for Alpha Dom)
                 const titleEl = document.querySelector('.info-wrap > div:first-child');
                 if (titleEl) result.title = titleEl.textContent?.trim() || '';
+
+                // 1.5 作者 (新增冗余搜索)
+                const authorSelectors = ['.author', '.book-author', '.writer', '.author-name', '.info-author', '.detail-author'];
+                for (const sel of authorSelectors) {
+                    const el = document.querySelector(sel);
+                    if (el && el.textContent?.trim() && el.textContent.trim().toLowerCase() !== 'unknown') {
+                        result.author = el.textContent.replace(/^By\s+/i, '').trim();
+                        break;
+                    }
+                }
+                
+                // Fallback for author in info-wrap if it's the 3rd or 4th div
+                if (!result.author) {
+                    const divs = Array.from(document.querySelectorAll('.info-wrap > div'));
+                    for (const div of divs) {
+                        const text = div.textContent || '';
+                        if (text.toLowerCase().includes('author:') || text.toLowerCase().startsWith('by ')) {
+                            result.author = text.replace(/author:|by\s+/i, '').trim();
+                            break;
+                        }
+                    }
+                }
                 
                 // 2. 元数据解析 (Werewolf | Completed | Chapter 1609)
                 const metaEl = document.querySelector('.info-wrap > div:nth-child(2)');
@@ -295,36 +327,45 @@ class JoyreadCrawler:
                 
                 // 3. 阅读数、点赞数、评分、评论数
                 // 阅读数 (1.7M Reads)
-                const rEl = document.querySelector('.info-like > div:nth-child(1) span:nth-child(1)');
+                const rEl = document.querySelector('.info-like > div:nth-child(1) span:nth-child(1)') || 
+                            Array.from(document.querySelectorAll('span')).find(s => s.innerText.includes('Reads'));
                 if (rEl) {
                     let rText = rEl.textContent.toUpperCase();
-                    let reads = parseFloat(rText);
-                    if (rText.includes('M')) reads *= 1000000;
-                    else if (rText.includes('K')) reads *= 1000;
-                    result.reads = parseInt(reads);
+                    let reads_num = parseFloat(rText.replace(/[^0-9.]/g, '')) || 0;
+                    if (rText.includes('M')) reads_num *= 1000000;
+                    else if (rText.includes('K')) reads_num *= 1000;
+                    result.reads = parseInt(reads_num);
                 }
                 
                 // 点赞数 (114373 Likes)
-                const lEl = document.querySelector('.info-like > div:nth-child(2) span:nth-child(1)');
-                if (lEl) result.votes = parseInt(lEl.textContent.replace(/\\D/g, '')) || 0;
+                const lEl = document.querySelector('.info-like > div:nth-child(2) span:nth-child(1)') ||
+                            Array.from(document.querySelectorAll('span')).find(s => s.innerText.includes('Likes'));
+                if (lEl) result.votes = parseInt(lEl.textContent.replace(/\D/g, '')) || 0;
                 
-                // 评分 (9.7) -> 原始值（数据库已放宽至 10）
-                const sEl = document.querySelector('.info-like > div:nth-child(3) span:nth-child(1)');
-                if (sEl) {
-                    result.rating = parseFloat(sEl.textContent) || 0;
-                }
+                // 评分 (9.7)
+                const sEl = document.querySelector('.info-like > div:nth-child(3) span:nth-child(1)') ||
+                            document.querySelector('.score, .rating-num');
+                if (sEl) result.rating = parseFloat(sEl.textContent) || 0;
                 
                 // 评论数 (92 Comments)
-                const cEl = document.querySelector('.info-like > div:nth-child(3) span:nth-child(2)');
-                if (cEl) result.review_count = parseInt(cEl.textContent.replace(/\\D/g, '')) || 0;
+                const cEl = document.querySelector('.info-like > div:nth-child(3) span:nth-child(2)') ||
+                            Array.from(document.querySelectorAll('span')).find(s => s.innerText.includes('Comments'));
+                if (cEl) result.review_count = parseInt(cEl.textContent.replace(/\D/g, '')) || 0;
 
                 // 4. 封面图
-                const coverImg = document.querySelector('.detail-top .img-wrap img');
+                const coverImg = document.querySelector('.detail-top .img-wrap img, .book-cover img, img.lazy');
                 if (coverImg) result.cover_url = coverImg.src || '';
 
                 // 5. 简介 (Synopsis)
-                const descEl = document.querySelector('.detail-bottom > div:first-child');
+                const descEl = document.querySelector('.detail-bottom > div:first-child, .synopsis, .description, .book-intro, .intro-content');
                 if (descEl) result.description = descEl.innerText.trim();
+                else {
+                    const sections = Array.from(document.querySelectorAll('h2, h3'));
+                    const synopHeader = sections.find(h => h.innerText.toLowerCase().includes('synopsis') || h.innerText.toLowerCase().includes('introduction'));
+                    if (synopHeader && synopHeader.nextElementSibling) {
+                        result.description = synopHeader.nextElementSibling.innerText.trim();
+                    }
+                }
 
                 // 6. 标签 (Tags)
                 const tagEls = document.querySelectorAll('.tag-list');
@@ -347,12 +388,20 @@ class JoyreadCrawler:
                 return None
             
             # 构建完整的书籍数据
+            external_id = self._extract_book_id(book_url)
+            
+            # 优先从 API 捕获的字典中获取作者
+            author = book_data_js.get('author')
+            if (not author or author.lower() == 'unknown') and external_id in self.captured_authors:
+                author = self.captured_authors[external_id]
+                logger.info(f"    🖋️  通过 API 缓存补全作者: {author}")
+
             book_data = {
                 "platform": "joyread",
-                "external_id": self._extract_book_id(book_url),
+                "external_id": external_id,
                 "category": category_name or book_data_js.get('category', 'Unknown'),
                 "title": book_data_js.get('title', ''),
-                "author": book_data_js.get('author') or 'Unknown',
+                "author": author or 'Unknown',
                 "cover_url": book_data_js.get('cover_url', ''),
                 "book_url": book_url,
                 "reads": book_data_js.get('reads', 0),

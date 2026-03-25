@@ -35,6 +35,10 @@ class GalateaCrawler:
         self.processed_urls = set()
         self.cookie_manager = CookieManager()
 
+    async def run_rankings(self):
+        """仅运行排行榜同步 (Galatea 当前全量即榜单)"""
+        await self.start()
+
     async def start(self):
         """开始采集任务"""
         logger.info("🚀 Galatea 爬虫启动中...")
@@ -59,57 +63,76 @@ class GalateaCrawler:
         """抓取分类列表页"""
         page = await self.context.new_page()
         try:
-            logger.info(f"🔗 正在访问: {url}")
-            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            # Galatea 使用客户端渲染，需等待网络空闲并预留渲染时间
+            await page.goto(url, wait_until="networkidle", timeout=60000)
+            await asyncio.sleep(5)
             await StealthUtils.bypass_cloudflare_challenge(page)
             
-            # Galatea 是无限滚动或长列表，且数量不多（13-15本），直接滚动到底部
-            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            await StealthUtils.human_like_delay(1000, 2000)
+            # 多次滚动以确保加载所有书籍（Galatea 分类通常包含 10-20 本书）
+            for _ in range(3):
+                await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                await asyncio.sleep(2)
             
-            # 提取所有书籍链接
+            # 提取所有书籍链接 (修正 URL 模式: 从 /en/s/ 变更为 /en/story/)
             book_links = await page.evaluate("""() => {
-                const links = Array.from(document.querySelectorAll('a[href*="/en/s/"]'));
+                const links = Array.from(document.querySelectorAll('a[href*="/en/story/"]'));
                 return [...new Set(links.map(a => a.href))];
             }""")
             
             logger.info(f"📖 发现 {len(book_links)} 本书籍")
             
             if book_links:
-                await self.scrape_details_concurrently(book_links, category_name)
+                # 传入 enumerate 序号作为排名依据
+                await self.scrape_details_concurrently(list(enumerate(book_links, start=1)), category_name)
 
         except Exception as e:
             logger.error(f"❌ 抓取分类 {category_name} 失败: {e}")
         finally:
             await page.close()
 
-    async def scrape_details_concurrently(self, book_urls, category_name):
+    async def scrape_details_concurrently(self, indexed_book_urls, category_name):
         """并发采集详情"""
         sem = asyncio.Semaphore(MAX_CONCURRENT_DETAILS)
         batch_data = []
         
-        async def scrape_one(url):
+        async def scrape_one(rank, url):
             if url in self.processed_urls: return
             async with sem:
-                res = await self.scrape_detail(url, category_name)
+                res = await self.scrape_detail(url, category_name, rank)
                 if res: 
                     batch_data.append(res)
                     self.processed_urls.add(url)
         
-        await asyncio.gather(*[scrape_one(u) for u in book_urls])
+        await asyncio.gather(*[scrape_one(rank, u) for rank, u in indexed_book_urls])
         
         if batch_data:
-            # 按阅读量降序排序 (在存入数据库前或由数据库查询处理，这里保证提取到了 Reads 数据)
-            # 已在 _prepare_book_data 中转换 reads 为 int
-            Database.bulk_upsert_books(batch_data)
+            loop = asyncio.get_running_loop()
+            id_map = await loop.run_in_executor(None, Database.bulk_upsert_books, batch_data)
             logger.info(f"✅ 已保存 {len(batch_data)} 本书籍到数据库")
+            
+            # 同步写入 book_rankings 历史记录（基于列表序号）
+            if isinstance(id_map, dict) and id_map:
+                ranking_records = []
+                for book in batch_data:
+                    book_id = id_map.get(book.get("book_url", "").split("?")[0])
+                    if book_id and book.get("rank_order", 0) > 0:
+                        ranking_records.append({
+                            "book_id": book_id,
+                            "platform": "galatea",
+                            "category": category_name,
+                            "rank_order": book["rank_order"]
+                        })
+                if ranking_records:
+                    await loop.run_in_executor(None, Database.bulk_upsert_rankings, ranking_records)
+                    logger.info(f"🏆 已写入 {len(ranking_records)} 条排名数据到 book_rankings ({category_name})")
 
-    async def scrape_detail(self, book_url, category_name):
+    async def scrape_detail(self, book_url, category_name, rank_order=0):
         """解析书籍详情页"""
         page = await self.context.new_page()
         try:
-            # 使用 domcontentloaded 避免网络超时（改进从 60s 到 15s）
-            await page.goto(book_url, wait_until="domcontentloaded", timeout=15000)
+            # 详情页加载较慢，增加超时时间到 60s，并使用 networkidle
+            await page.goto(book_url, wait_until="networkidle", timeout=60000)
+            await asyncio.sleep(3)
             
             # 执行解析脚本
             data = await page.evaluate("""() => {
@@ -197,7 +220,7 @@ class GalateaCrawler:
                 const recs = [];
                 if (similarSection) {
                     const container = similarSection.nextElementSibling;
-                    const recLinks = Array.from(container.querySelectorAll('a[href*="/en/s/"]'));
+                    const recLinks = Array.from(container.querySelectorAll('a[href*="/en/story/"]'));
                     recLinks.forEach(link => {
                         const recTitle = link.querySelector('h3, h4, div')?.innerText?.trim() || '';
                         const recCover = link.querySelector('img')?.src || '';
@@ -237,12 +260,24 @@ class GalateaCrawler:
                     if (story.review_count || story.reviews_count || story.comment_count) {
                         reviewCountStr = String(story.review_count || story.reviews_count || story.comment_count || 0);
                     }
-                } catch (e) {}
-
-                return { title, author, cover, readsStr, chaptersStr, tags, descParts, recs, ageText, publishDate, ratingStr, reviewCountStr };
+                    const storyId = String(nextData.props?.pageProps?.story?.id || '');
+                    return { title, author, cover, readsStr, chaptersStr, tags, descParts, recs, ageText, publishDate, ratingStr, reviewCountStr, storyId };
+                } catch (e) {
+                    // 如果解析失败，依然返回已解析的 DOM 数据
+                    return { title, author, cover, readsStr, chaptersStr, tags, descParts, recs, ageText, publishDate, ratingStr, reviewCountStr, storyId: '', err: e.message };
+                }
             }""")
             
             if not data['title']: return None
+
+            # 外部 ID (使用从 __NEXT_DATA__ 提取的 id, fallback 为 url 中的 slug)
+            external_id = data.get('storyId')
+            if not external_id:
+                # 增强空值校验
+                if book_url and '/' in book_url:
+                    external_id = book_url.split('/')[-1]
+                else:
+                    external_id = 'unknown'
 
             # 转换数值
             reads = 0
@@ -280,6 +315,7 @@ class GalateaCrawler:
 
             return {
                 "platform": "galatea",
+                "external_id": external_id,
                 "category": category_name,
                 "title": data['title'],
                 "author": data['author'],
@@ -291,11 +327,12 @@ class GalateaCrawler:
                 "review_count": review_count,
                 "publication_date": data.get('publishDate') or '',
                 "description": '\n\n'.join(data.get('descParts', [])),
-                "status": f"Age Rating: {data['ageText']}" if data['ageText'] else "18+",
+                "status": "Ongoing",  # Galatea 全为连载/未知，统一标 Ongoing
                 "original_tags": data['tags'],
                 "recommendations": data['recs'],
                 "standard_tags": TagMatcher.match([data['title'], '\n\n'.join(data.get('descParts', []))] + data['tags']),
-                "is_completed": True
+                "is_completed": False,
+                "rank_order": rank_order,
             }
         except Exception as e:
             logger.warning(f"⚠️ 解析详情页 {book_url} 出错: {e}")

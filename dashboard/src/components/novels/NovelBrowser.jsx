@@ -2,6 +2,7 @@
 
 import { useState, useCallback } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import ErrorBoundary from '@/components/common/ErrorBoundary';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/layout/Navbar';
 import FilterPanel from '@/components/novels/FilterPanel';
@@ -82,8 +83,8 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       if (!json.success) throw new Error(json.error);
       return json.data;
     },
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: 30000,
+    gcTime: 300000,
   });
 
   const books = data?.books || [];
@@ -209,133 +210,135 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       />
 
       <div className="container">
-        <div className="browser-layout">
-          <div className="browser-main">
-            <div className="page-header-compact">
-              <h1>{title}</h1>
-              <span className="novels-count">
-                {total} {t('common.totalBooks', language)} · {t('common.page', language)} {page}/{totalPages || 1}
-              </span>
+        <ErrorBoundary>
+          <div className="browser-layout">
+            <div className="browser-main">
+              <div className="page-header-compact">
+                <h1>{title}</h1>
+                <span className="novels-count">
+                  {total} {t('common.totalBooks', language)} · {t('common.page', language)} {page}/{totalPages || 1}
+                </span>
+              </div>
+
+              {!isTagMode && platform !== 'global' && (
+                <FilterPanel
+                  currentPlatform={platform}
+                  filters={filters}
+                  onFilterChange={handleFilterChange}
+                  viewMode={viewMode}
+                  onViewModeChange={handleViewModeChange}
+                />
+              )}
+
+              {platform === 'global' && (
+                <div className="filter-row" style={{ marginBottom: 'var(--spacing-lg)' }}>
+                   <div className="novels-count" style={{ fontSize: '0.9rem', opacity: 0.7 }}>
+                     {t('common.globalRankingDesc', language) || 'Cross-platform normalized momentum scores based on ranking, growth, and coverage.'}
+                   </div>
+                </div>
+              )}
+
+              {isTagMode && (
+                  <div className="filter-row" style={{ gap: 'var(--spacing-lg)', marginBottom: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: 'var(--spacing-md)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-glass)' }}>
+                    <div className="filter-group-mini">
+                      <label className="filter-label-mini">{t('filters.platform', language) || 'Platform'}</label>
+                      <select
+                        className="filter-select-pro"
+                        value={platform || 'all'}
+                        onChange={(e) => updateParams({ p: e.target.value === 'all' ? null : e.target.value })}
+                        style={{ minWidth: '140px' }}
+                      >
+                        <option value="all">All Platforms</option>
+                        {Object.values(PLATFORMS).filter(p => !p.isVirtual).map(p => (
+                          <option key={p.id} value={p.id}>{p.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    
+                    <div className="filter-group-mini">
+                      <label className="filter-label-mini">{t('filters.sortBy', language)}</label>
+                      <select
+                        className="filter-select-pro"
+                        value={filters.sort}
+                        onChange={(e) => handleFilterChange({ sort: e.target.value })}
+                        style={{ minWidth: '160px' }}
+                      >
+                        {SORT_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {t(opt.t, language)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="filter-group-mini">
+                      <label className="filter-label-mini">{t('stats.updatedAt', language)}</label>
+                      <select
+                        className="filter-select-pro"
+                        value={filters.updatedWithin}
+                        onChange={(e) => handleFilterChange({ updatedWithin: e.target.value })}
+                        style={{ minWidth: '160px' }}
+                      >
+                        <option value="all">{t('filters.timeAll', language)}</option>
+                        <option value="24h">{t('filters.time24h', language)}</option>
+                        <option value="48h">{t('filters.time48h', language)}</option>
+                        <option value="3d">{t('filters.time3d', language)}</option>
+                        <option value="7d">{t('filters.time7d', language)}</option>
+                      </select>
+                    </div>
+                  </div>
+              )}
+
+              {viewMode === 'trends' && !isTagMode && platform !== 'global' ? (
+                <TrendsBoard books={books} platform={platform} isLoading={isLoading} trendType={filters.sort === 'trends_fall' ? 'fall' : 'rise'} />
+              ) : (
+                <NovelGrid
+                  books={books}
+                  isLoading={isLoading}
+                  error={error}
+                />
+              )}
+
+              {totalPages > 1 && viewMode !== 'trends' && (
+                <div className="pagination">
+                  <button
+                    className="pagination-btn"
+                    disabled={page <= 1}
+                    onClick={() => updateParams({ page: page - 1 })}
+                  >
+                    {t('common.prevPage', language)}
+                  </button>
+
+                  <div className="pagination-pages">
+                    {generatePageNumbers(page, totalPages).map((p, i) =>
+                      p === '...' ? (
+                        <span key={`dots-${i}`} className="pagination-dots">…</span>
+                      ) : (
+                        <button
+                          key={p}
+                          className={`pagination-num ${page === p ? 'active' : ''}`}
+                          onClick={() => updateParams({ page: p })}
+                        >
+                          {p}
+                        </button>
+                      )
+                    )}
+                  </div>
+
+                  <button
+                    className="pagination-btn"
+                    disabled={page >= totalPages}
+                    onClick={() => updateParams({ page: page + 1 })}
+                  >
+                    {t('common.nextPage', language)}
+                  </button>
+                </div>
+              )}
             </div>
 
-            {!isTagMode && platform !== 'global' && (
-              <FilterPanel
-                currentPlatform={platform}
-                filters={filters}
-                onFilterChange={handleFilterChange}
-                viewMode={viewMode}
-                onViewModeChange={handleViewModeChange}
-              />
-            )}
-
-            {platform === 'global' && (
-              <div className="filter-row" style={{ marginBottom: 'var(--spacing-lg)' }}>
-                 <div className="novels-count" style={{ fontSize: '0.9rem', opacity: 0.7 }}>
-                   {t('common.globalRankingDesc', language) || 'Cross-platform normalized momentum scores based on ranking, growth, and coverage.'}
-                 </div>
-              </div>
-            )}
-
-            {isTagMode && (
-                <div className="filter-row" style={{ gap: 'var(--spacing-lg)', marginBottom: 'var(--spacing-lg)', background: 'var(--bg-card)', padding: 'var(--spacing-md)', borderRadius: 'var(--radius-md)', border: '1px solid var(--border-glass)' }}>
-                  <div className="filter-group-mini">
-                    <label className="filter-label-mini">{t('filters.platform', language) || 'Platform'}</label>
-                    <select
-                      className="filter-select-pro"
-                      value={platform || 'all'}
-                      onChange={(e) => updateParams({ p: e.target.value === 'all' ? null : e.target.value })}
-                      style={{ minWidth: '140px' }}
-                    >
-                      <option value="all">All Platforms</option>
-                      {Object.values(PLATFORMS).filter(p => !p.isVirtual).map(p => (
-                        <option key={p.id} value={p.id}>{p.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                  
-                  <div className="filter-group-mini">
-                    <label className="filter-label-mini">{t('filters.sortBy', language)}</label>
-                    <select
-                      className="filter-select-pro"
-                      value={filters.sort}
-                      onChange={(e) => handleFilterChange({ sort: e.target.value })}
-                      style={{ minWidth: '160px' }}
-                    >
-                      {SORT_OPTIONS.map(opt => (
-                        <option key={opt.value} value={opt.value}>
-                          {t(opt.t, language)}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="filter-group-mini">
-                    <label className="filter-label-mini">{t('stats.updatedAt', language)}</label>
-                    <select
-                      className="filter-select-pro"
-                      value={filters.updatedWithin}
-                      onChange={(e) => handleFilterChange({ updatedWithin: e.target.value })}
-                      style={{ minWidth: '160px' }}
-                    >
-                      <option value="all">{t('filters.timeAll', language)}</option>
-                      <option value="24h">{t('filters.time24h', language)}</option>
-                      <option value="48h">{t('filters.time48h', language)}</option>
-                      <option value="3d">{t('filters.time3d', language)}</option>
-                      <option value="7d">{t('filters.time7d', language)}</option>
-                    </select>
-                  </div>
-                </div>
-            )}
-
-            {viewMode === 'trends' && !isTagMode && platform !== 'global' ? (
-              <TrendsBoard books={books} platform={platform} isLoading={isLoading} trendType={filters.sort === 'trends_fall' ? 'fall' : 'rise'} />
-            ) : (
-              <NovelGrid
-                books={books}
-                isLoading={isLoading}
-                error={error}
-              />
-            )}
-
-            {totalPages > 1 && viewMode !== 'trends' && (
-              <div className="pagination">
-                <button
-                  className="pagination-btn"
-                  disabled={page <= 1}
-                  onClick={() => updateParams({ page: page - 1 })}
-                >
-                  {t('common.prevPage', language)}
-                </button>
-
-                <div className="pagination-pages">
-                  {generatePageNumbers(page, totalPages).map((p, i) =>
-                    p === '...' ? (
-                      <span key={`dots-${i}`} className="pagination-dots">…</span>
-                    ) : (
-                      <button
-                        key={p}
-                        className={`pagination-num ${page === p ? 'active' : ''}`}
-                        onClick={() => updateParams({ page: p })}
-                      >
-                        {p}
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <button
-                  className="pagination-btn"
-                  disabled={page >= totalPages}
-                  onClick={() => updateParams({ page: page + 1 })}
-                >
-                  {t('common.nextPage', language)}
-                </button>
-              </div>
-            )}
+            <TagSidebar activeTag={activeTag} onTagSelect={handleTagSelect} />
           </div>
-
-          <TagSidebar activeTag={activeTag} onTagSelect={handleTagSelect} />
-        </div>
+        </ErrorBoundary>
       </div>
     </>
   );

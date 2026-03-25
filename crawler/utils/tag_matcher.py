@@ -14,7 +14,9 @@ class TagMatcher:
                 raw_rules = Database.get_tag_rules()
                 cls._rules = []
                 for row in raw_rules:
-                    tag_name, keywords = row
+                    # row is a dict: {"tag_name": ..., "keywords": ...}
+                    tag_name = row.get("tag_name")
+                    keywords = row.get("keywords")
                     # 预编译正则：使用 \b 边界匹配，避免 substring 误匹配
                     patterns = []
                     for k in (keywords or []):
