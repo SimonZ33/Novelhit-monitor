@@ -10,7 +10,7 @@ class FeishuBot:
     """飞书机器人推送工具类"""
     
     def __init__(self, webhook_url=None):
-        self.webhook_url = webhook_url or os.getenv('FEISHU_WEBHOOK_URL')
+        self.webhook_url = webhook_url or os.getenv('FEISHU_WEBHOOK_URL') or os.getenv('webhook_url')
         if not self.webhook_url:
             # 使用用户提供的默认 URL
             self.webhook_url = "https://open.feishu.cn/open-apis/bot/v2/hook/8eb3abb0-874d-4d4d-8c80-13ba08d70a90"

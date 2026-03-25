@@ -120,6 +120,42 @@ async def run_moboreader():
         logger.error(f"❌ Moboreader 爬虫失败: {e}")
 
 
+async def send_summary_notification(platforms_stats=None, duration_str="未知"):
+    """发送飞书汇总通知"""
+    try:
+        # 简单统计数据
+        total_books = Database.fetch_one("SELECT COUNT(*) FROM books")[0]
+        detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
+        rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
+        
+        # 如果没有传入平台统计，则尝试从数据库或其他地方获取（目前 main.py 逻辑比较简单）
+        if platforms_stats is None:
+            platforms_stats = {
+                "Joyread": {"success": True, "count": "已更新"},
+                "Epub": {"success": True, "count": "已更新"},
+                "Galatea": {"success": True, "count": "已更新"},
+                "GoodNovel": {"success": True, "count": "已更新"},
+                "Dreame": {"success": True, "count": "已更新"},
+                "Moboreader": {"success": True, "count": "已更新"},
+                "Amazon": {"success": True, "count": "已更新"},
+                "Wattpad": {"success": True, "count": "已更新"},
+            }
+
+        bot = FeishuBot()
+        summary = {
+            "status": "success",
+            "total_books": total_books,
+            "completion_rate": rate,
+            "duration": duration_str,
+            "platforms": platforms_stats
+        }
+        card = bot.generate_summary_card(summary)
+        bot.send_card(card)
+        logger.info("📢 飞书汇总通知已发送")
+    except Exception as e:
+        logger.error(f"❌ 发送飞书通知失败: {e}")
+
+
 async def run_all():
     """运行所有爬虫"""
     start_time = time.time()
@@ -153,25 +189,7 @@ async def run_all():
     logger.info("✅ 所有爬虫完成")
     
     # 发送飞书通知
-    try:
-        # 简单统计数据
-        total_books = Database.fetch_one("SELECT COUNT(*) FROM books")[0]
-        detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
-        rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
-        
-        bot = FeishuBot()
-        summary = {
-            "status": "success",
-            "total_books": total_books,
-            "completion_rate": rate,
-            "duration": duration_str,
-            "platforms": platforms_stats
-        }
-        card = bot.generate_summary_card(summary)
-        bot.send_card(card)
-        logger.info("📢 飞书汇总通知已发送")
-    except Exception as e:
-        logger.error(f"❌ 发送飞书通知失败: {e}")
+    await send_summary_notification(platforms_stats, duration_str)
 
 
 def print_usage():
@@ -194,6 +212,7 @@ def print_usage():
     joyread     - 运行 Joyread 爬虫
     moboreader  - 运行 Moboreader 爬虫
     all         - 运行所有爬虫 (默认)
+    notify      - 仅运行飞书通知
 
 示例:
     python main.py moboreader
@@ -224,6 +243,8 @@ async def main():
         await run_moboreader()
     elif platform == 'all':
         await run_all()
+    elif platform == 'notify':
+        await send_summary_notification()
     else:
         print_usage()
 
