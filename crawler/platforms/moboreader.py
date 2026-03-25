@@ -24,7 +24,7 @@ class MoboreaderCrawler:
     def __init__(self):
         self.browser: Browser = None
         self.context = None
-        self.semaphore = asyncio.Semaphore(10)  # 提高并发到 10
+        self.semaphore = asyncio.Semaphore(15)  # 进一步提高并发到 15
         
     async def _init_browser(self):
         """初始化浏览器"""
@@ -163,8 +163,8 @@ class MoboreaderCrawler:
             if len(books) >= max_count:
                 break
             
-            if scroll_count > 15 and new_on_scroll == 0:
-                logger.info("  ⏹️ No more new books found after 15+ scrolls, stopping.")
+            if scroll_count > 5 and new_on_scroll == 0:
+                logger.info("  ⏹️ No more new books found after 5+ scrolls, stopping.")
                 break
                 
             # 模拟更真实的人类滚动行为

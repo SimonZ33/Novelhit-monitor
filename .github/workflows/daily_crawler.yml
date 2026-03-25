@@ -72,7 +72,7 @@ jobs:
   phase2-main:
     name: "Phase 2 - Main Platforms (GoodNovel / Dreame / Moboreader)"
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     needs: phase1-light  # 等第一阶段完成后再启动
 
     steps:
@@ -107,7 +107,7 @@ jobs:
       - name: Run Moboreader crawler
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'moboreader' }}
         run: python crawler/main.py moboreader
-        timeout-minutes: 30
+        timeout-minutes: 60
 
   # ── 第三阶段：重点平台 ─────────────────────────────────────
   phase3-heavy:
@@ -138,7 +138,7 @@ jobs:
       - name: Run Amazon crawler
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'amazon' }}
         run: python crawler/main.py amazon
-        timeout-minutes: 60
+        timeout-minutes: 120
 
       - name: Run Wattpad crawler
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'wattpad' }}
