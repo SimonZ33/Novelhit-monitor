@@ -61,6 +61,7 @@ class WattpadCrawler:
             logger.info("🧹 跳过全局数据清理，以备增量或覆盖更新")
 
             # 2. 启动浏览器
+            total_count = 0
             async with async_playwright() as p:
                 browser, context = await StealthUtils.setup_stealth_context(p, headless=self.headless)
                 page = await context.new_page()
@@ -92,7 +93,9 @@ class WattpadCrawler:
                             # 数据入库
                             if books:
                                 id_map = Database.bulk_upsert_books(books)
-                                logger.info(f"  💾 分类[{full_name}]: 成功入库 {len(id_map) if isinstance(id_map, dict) else 0} 本详细数据")
+                                count = len(id_map) if isinstance(id_map, dict) else 0
+                                total_count += count
+                                logger.info(f"  💾 分类[{full_name}]: 成功入库 {count} 本详细数据")
                                 
                                 # 同步写入 book_rankings 历史记录
                                 if isinstance(id_map, dict) and id_map:
@@ -115,11 +118,13 @@ class WattpadCrawler:
                 await browser.close()
             
             logger.info("="*60)
-            logger.info("✅ Wattpad 采集任务全部完成")
+            logger.info(f"✅ Wattpad 采集任务全部完成，共处理 {total_count} 本书籍")
             logger.info("="*60)
+            return total_count
             
         except Exception as e:
             logger.error(f"❌ 爬虫运行异常: {e}", exc_info=True)
+            return 0
 
     async def scrape_category_ids(self, page, category_name, url):
         """抓取列表页，提取 Story ID 和原始顺序"""

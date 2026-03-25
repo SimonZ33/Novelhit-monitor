@@ -57,9 +57,11 @@ class JoyreadCrawler:
         """主爬虫入口"""
         try:
             await self._init_browser()
-            await self._crawl_all_categories()
+            count = await self._crawl_all_categories()
+            return count
         except Exception as e:
             logger.error(f"❌ Joyread 爬虫出错: {e}")
+            return 0
         finally:
             if self.browser:
                 await self.browser.close()
@@ -68,15 +70,16 @@ class JoyreadCrawler:
     async def _crawl_all_categories(self):
         """爬取所有分类"""
         categories = JOYREAD_CONFIG.get("categories", {})
-        
+        total_count = 0
         for category_name, category_url in categories.items():
             logger.info(f"\n🎯 开始爬取分类: {category_name}")
             try:
-                await self._crawl_category(category_name, category_url)
+                total_count += await self._crawl_category(category_name, category_url)
                 logger.info(f"✅ 分类 {category_name} 爬取完成\n")
             except Exception as e:
                 logger.error(f"❌ 分类 {category_name} 爬取失败: {str(e)[:100]}")
                 continue
+        return total_count
 
     async def _crawl_category(self, category_name: str, category_url: str):
         """爬取单个分类 (增加 API 拦截支持)"""
@@ -165,7 +168,7 @@ class JoyreadCrawler:
             max_books = JOYREAD_CONFIG.get("max_books", 100)
             
             # 爬取详情页
-            await self._fetch_book_details(final_urls[:max_books], category_name)
+            return await self._fetch_book_details(final_urls[:max_books], category_name)
             
         finally:
             await page.close()
@@ -219,17 +222,22 @@ class JoyreadCrawler:
 
     async def _fetch_book_details(self, book_urls: list, category_name: str):
         """并发爬取书籍详情页"""
+        total_saved = 0
         tasks = []
         for book_url in book_urls:
             tasks.append(self._fetch_and_save_book(book_url, category_name))
             
             # 并发限制
             if len(tasks) >= 3:
-                await asyncio.gather(*tasks)
+                results = await asyncio.gather(*tasks)
+                total_saved += sum(1 for r in results if r)
                 tasks = []
         
         if tasks:
-            await asyncio.gather(*tasks)
+            results = await asyncio.gather(*tasks)
+            total_saved += sum(1 for r in results if r)
+            
+        return total_saved
 
     async def _fetch_and_save_book(self, book_url: str, category_name: str):
         """爬取单本书籍详情和保存到数据库"""
@@ -254,6 +262,7 @@ class JoyreadCrawler:
                     try:
                         Database.upsert_book(book_data)
                         logger.info(f"    ✅ 已保存: {book_data['title'][:40]}")
+                        return True
                     except Exception as e:
                         logger.warning(f"    ⚠️  数据库保存失败: {str(e)[:50]}")
                 
@@ -261,6 +270,7 @@ class JoyreadCrawler:
                 logger.error(f"  ❌ 详情页爬取失败: {str(e)[:80]}")
             finally:
                 await page.close()
+            return False
 
     async def _parse_book_details(self, page, book_url: str, category_name: str):
         """从详情页解析书籍信息"""

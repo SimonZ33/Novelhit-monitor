@@ -46,6 +46,7 @@ class MoboreaderCrawler:
         try:
             await self._init_browser()
             
+            total_processed = 0
             # 1. 抓取 Genres
             if not run_rankings_only:
                 genres = MOBOREADER_CONFIG["categories"].get("genres", {})
@@ -53,15 +54,16 @@ class MoboreaderCrawler:
                     logger.info(f"📁 开始抓取 Genre: {name}")
                     # 优先从排行榜提取详情 (前10本)
                     max_details = 10 if "Rankings" in name else 0  # 分类页跳过详情抓取，只抓列表
-                    await self._crawl_category(name, url, is_ranking=False, max_details_to_fetch=max_details)
+                    total_processed += await self._crawl_category(name, url, is_ranking=False, max_details_to_fetch=max_details)
                 
             # 2. 抓取 Rankings
             rankings = MOBOREADER_CONFIG["categories"].get("rankings", {})
             for name, url in rankings.items():
                 logger.info(f"🏆 开始抓取 Ranking: {name}")
-                await self._crawl_category(name, url, is_ranking=True)
+                total_processed += await self._crawl_category(name, url, is_ranking=True)
                 
-            logger.info("✅ Moboreader 任务完成")
+            logger.info(f"✅ Moboreader 任务完成，共处理 {total_processed} 本书籍")
+            return total_processed
             
         except Exception as e:
             logger.error(f"❌ Moboreader 爬取异常: {e}", exc_info=True)
@@ -83,6 +85,7 @@ class MoboreaderCrawler:
             if is_ranking:
                 # 针对 Ranking，需要点击 Daily/Weekly/Monthly
                 time_filters = ["Daily", "Weekly", "Monthly"]
+                cat_total = 0
                 for t_filter in time_filters:
                     logger.info(f"  ⏱️ 切换排名维度: {t_filter}")
                     # 查找对应按钮并点击
@@ -106,15 +109,17 @@ class MoboreaderCrawler:
                     max_target = MOBOREADER_CONFIG.get("ranking_top", 50)
                     books_brief = await self._discover_books_brief(page, max_target)
                     full_name = f"Rankings-{category_name}-{t_filter}"
-                    await self._process_books(books_brief, full_name)
+                    cat_total += await self._process_books(books_brief, full_name)
+                return cat_total
             else:
                 # 针对 Genre，直接下拉滚动抓取 100 本
                 max_target = 100 # Genre 固定 100
                 books_brief = await self._discover_books_brief(page, max_target)
-                await self._process_books(books_brief, category_name, max_details_to_fetch)
+                return await self._process_books(books_brief, category_name, max_details_to_fetch)
                 
         except Exception as e:
             logger.error(f"  ❌ 抓取分类 {category_name} 失败: {e}")
+            return 0
         finally:
             await page.close()
 
@@ -214,9 +219,12 @@ class MoboreaderCrawler:
                             "category": category,
                             "rank_order": book.get("rank_order", 0)
                         })
-                if ranking_records:
+            if ranking_records:
                     await loop.run_in_executor(None, Database.bulk_upsert_rankings, ranking_records)
                     logger.info(f"  🏆 成功写入 {len(ranking_records)} 条排名数据到 book_rankings ({category})")
+            
+            return len(id_map) if isinstance(id_map, dict) else 0
+        return 0
 
 
     async def _fetch_book_detail(self, url: str, category: str, rank: int):

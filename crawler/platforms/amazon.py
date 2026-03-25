@@ -126,6 +126,7 @@ class AmazonCrawler:
             if self.browser:
                 await self.browser.close()
             logger.info("✅ Amazon 爬虫全部任务完成")
+            return saved
 
     async def scrape_asins_concurrently(self, asin_categories: dict) -> int:
         """并发抓取 ASIN 详情页，每个 ASIN 只抓一次，category 存储所有分类"""

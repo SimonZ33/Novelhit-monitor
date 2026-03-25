@@ -42,6 +42,7 @@ class GalateaCrawler:
     async def start(self):
         """开始采集任务"""
         logger.info("🚀 Galatea 爬虫启动中...")
+        total_saved = 0
         async with async_playwright() as p:
             # 浏览器初始化
             self.browser, self.context = await StealthUtils.setup_stealth_context(p, headless=True, use_real_chrome=False)
@@ -53,11 +54,12 @@ class GalateaCrawler:
 
             for category_name, url in CATEGORIES.items():
                 logger.info(f"📚 处理关键词: {category_name}")
-                await self.scrape_category(category_name, url)
+                total_saved += await self.scrape_category(category_name, url)
                 await StealthUtils.human_like_delay(3000, 6000)
 
             if self.browser: await self.browser.close()
-            logger.info("✅ Galatea 爬虫任务全部完成")
+            logger.info(f"✅ Galatea 爬虫任务全部完成，共处理 {total_saved} 本书籍")
+            return total_saved
 
     async def scrape_category(self, category_name, url):
         """抓取分类列表页"""
@@ -83,10 +85,12 @@ class GalateaCrawler:
             
             if book_links:
                 # 传入 enumerate 序号作为排名依据
-                await self.scrape_details_concurrently(list(enumerate(book_links, start=1)), category_name)
+                return await self.scrape_details_concurrently(list(enumerate(book_links, start=1)), category_name)
+            return 0
 
         except Exception as e:
             logger.error(f"❌ 抓取分类 {category_name} 失败: {e}")
+            return 0
         finally:
             await page.close()
 
@@ -125,6 +129,9 @@ class GalateaCrawler:
                 if ranking_records:
                     await loop.run_in_executor(None, Database.bulk_upsert_rankings, ranking_records)
                     logger.info(f"🏆 已写入 {len(ranking_records)} 条排名数据到 book_rankings ({category_name})")
+            
+            return len(batch_data)
+        return 0
 
     async def scrape_detail(self, book_url, category_name, rank_order=0):
         """解析书籍详情页"""

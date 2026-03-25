@@ -30,10 +30,12 @@ async def run_amazon():
         from crawler.platforms.amazon import AmazonCrawler
         logger.info("🚀 启动 Amazon 爬虫...")
         crawler = AmazonCrawler()
-        await crawler.start()
-        logger.info("✅ Amazon 爬虫完成")
+        count = await crawler.start()
+        logger.info(f"✅ Amazon 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Amazon 爬虫失败: {e}")
+        return 0
 
 
 async def run_wattpad():
@@ -42,10 +44,12 @@ async def run_wattpad():
         from crawler.platforms.wattpad import WattpadCrawler
         logger.info("🚀 启动 Wattpad 爬虫...")
         crawler = WattpadCrawler()
-        await crawler.start()
-        logger.info("✅ Wattpad 爬虫完成")
+        count = await crawler.start()
+        logger.info(f"✅ Wattpad 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Wattpad 爬虫失败: {e}")
+        return 0
 
 
 async def run_epub():
@@ -54,10 +58,12 @@ async def run_epub():
         from crawler.platforms.epub import EpubCrawler
         logger.info("🚀 启动 Epub 爬虫...")
         crawler = EpubCrawler()
-        await crawler.start()
-        logger.info("✅ Epub 爬虫完成")
+        count = await crawler.start()
+        logger.info(f"✅ Epub 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Epub 爬虫失败: {e}")
+        return 0
 
 
 async def run_galatea():
@@ -66,10 +72,12 @@ async def run_galatea():
         from crawler.platforms.galatea import GalateaCrawler
         logger.info("🚀 启动 Galatea 爬虫...")
         crawler = GalateaCrawler()
-        await crawler.start()
-        logger.info("✅ Galatea 爬虫完成")
+        count = await crawler.start()
+        logger.info(f"✅ Galatea 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Galatea 爬虫失败: {e}")
+        return 0
 
 
 async def run_goodnovel():
@@ -78,10 +86,12 @@ async def run_goodnovel():
         from crawler.platforms.goodnovel import GoodNovelCrawler
         logger.info("🚀 启动 GoodNovel 爬虫...")
         crawler = GoodNovelCrawler()
-        await crawler.run()
-        logger.info("✅ GoodNovel 爬虫完成")
+        count = await crawler.run()
+        logger.info(f"✅ GoodNovel 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ GoodNovel 爬虫失败: {e}")
+        return 0
 
 
 async def run_dreame():
@@ -90,10 +100,12 @@ async def run_dreame():
         from crawler.platforms.dreame import DreameCrawler
         logger.info("🚀 启动 Dreame 爬虫...")
         crawler = DreameCrawler()
-        await crawler.start()
-        logger.info("✅ Dreame 爬虫完成")
+        count = await crawler.start()
+        logger.info(f"✅ Dreame 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Dreame 爬虫失败: {e}")
+        return 0
 
 
 async def run_joyread():
@@ -102,10 +114,12 @@ async def run_joyread():
         from crawler.platforms.joyread import JoyreadCrawler
         logger.info("🚀 启动 Joyread 爬虫...")
         crawler = JoyreadCrawler()
-        await crawler.run()
-        logger.info("✅ Joyread 爬虫完成")
+        count = await crawler.run()
+        logger.info(f"✅ Joyread 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Joyread 爬虫失败: {e}")
+        return 0
 
 
 async def run_moboreader():
@@ -114,10 +128,12 @@ async def run_moboreader():
         from crawler.platforms.moboreader import MoboreaderCrawler
         logger.info("🚀 启动 Moboreader 爬虫...")
         crawler = MoboreaderCrawler()
-        await crawler.run()
-        logger.info("✅ Moboreader 爬虫完成")
+        count = await crawler.run()
+        logger.info(f"✅ Moboreader 爬虫完成，处理 {count} 本书籍")
+        return count
     except Exception as e:
         logger.error(f"❌ Moboreader 爬虫失败: {e}")
+        return 0
 
 
 async def send_summary_notification(platforms_stats=None, duration_str="未知"):
@@ -128,17 +144,17 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
         detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
         rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
         
-        # 如果没有传入平台统计，则尝试从数据库或其他地方获取（目前 main.py 逻辑比较简单）
+        # 如果没有传入平台统计，则尝试从数据库或其他地方获取
         if platforms_stats is None:
             platforms_stats = {
-                "Joyread": {"success": True, "count": "已更新"},
-                "Epub": {"success": True, "count": "已更新"},
-                "Galatea": {"success": True, "count": "已更新"},
-                "GoodNovel": {"success": True, "count": "已更新"},
-                "Dreame": {"success": True, "count": "已更新"},
-                "Moboreader": {"success": True, "count": "已更新"},
-                "Amazon": {"success": True, "count": "已更新"},
-                "Wattpad": {"success": True, "count": "已更新"},
+                "Joyread": {"success": True, "count": 0},
+                "Epub": {"success": True, "count": 0},
+                "Galatea": {"success": True, "count": 0},
+                "GoodNovel": {"success": True, "count": 0},
+                "Dreame": {"success": True, "count": 0},
+                "Moboreader": {"success": True, "count": 0},
+                "Amazon": {"success": True, "count": 0},
+                "Wattpad": {"success": True, "count": 0},
             }
 
         bot = FeishuBot()
@@ -177,8 +193,8 @@ async def run_all():
     
     for name, func in tasks:
         try:
-            await func()
-            platforms_stats[name] = {"success": True, "count": "已更新"} # 这里可以进一步细化计数逻辑
+            count = await func()
+            platforms_stats[name] = {"success": True, "count": count}
         except Exception as e:
             logger.error(f"❌ {name} 任务异常: {e}")
             platforms_stats[name] = {"success": False, "count": 0}

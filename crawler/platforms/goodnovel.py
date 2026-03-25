@@ -123,19 +123,21 @@ class GoodNovelCrawler:
 
     async def run(self):
         await self._init_browser_and_cookies()
+        total_count = 0
         try:
             # 1. API 抓取 (Novels & Short Stories)
-            await self._run_category_api_tasks()
+            total_count += await self._run_category_api_tasks()
             
             # 2. Playwright 抓取 (Rankings，为了 1:1 排名)
-            await self._run_ranking_tasks()
+            total_count += await self._run_ranking_tasks()
             
             # 3. 等待所有后台详情页爬取任务完成
             if self.detail_tasks:
                 logger.info(f"等待 {len(self.detail_tasks)} 个后台详情页爬取任务完成...")
                 await asyncio.gather(*self.detail_tasks, return_exceptions=True)
             
-            logger.info("✅ GoodNovel 爬虫任务全部完成")
+            logger.info(f"✅ GoodNovel 爬虫任务全部完成，共处理 {total_count} 本书籍")
+            return total_count
         finally:
             if self.browser:
                 await self.browser.close()
@@ -159,7 +161,7 @@ class GoodNovelCrawler:
     async def _run_category_api_tasks(self):
         """使用 API 抓取两个板块的分类 (Novels & Short Stories)"""
         CATEGORIES = GOODNOVEL_CONFIG.get("categories", {})
-        
+        total_processed = 0
         # 抓取 Novels 和 Short Stories (API版)
         for section_name in ["novels", "short_stories"]:
             if section_name not in CATEGORIES:
@@ -177,12 +179,14 @@ class GoodNovelCrawler:
                 }
                 display_section = section_map.get(section_name, section_name.title())
                 
-                await self._scrape_via_api(genre_name, genre_resource, display_section)
+                total_processed += await self._scrape_via_api(genre_name, genre_resource, display_section)
+        return total_processed
 
     async def _scrape_via_api(self, category_name: str, genre: str, section: str):
         """通过 API 循环抓取前 N 页并入库"""
         # 针对每个分类，我们抓取多种排序 (同官方展示)
         sort_types = ["POPULAR", "RECOMMENDATION", "UPDATED"]
+        total_processed = 0
         
         async with httpx.AsyncClient(headers=self.headers, timeout=30.0) as client:
             for sort in sort_types:
@@ -230,7 +234,9 @@ class GoodNovelCrawler:
                         break
                 
                 if total_books > 0:
-                    logger.info(f"  ✅ {sort} 排行: 共处理 {total_books} 本书")
+                    logger.info(f"  ✅ {sort} 排行: 共处理 {total_books} 本书籍")
+                    total_processed += total_books
+            return total_processed
 
     async def _process_api_records(self, records, category, section, sort):
         """将 API 返回的记录转换为数据库格式并入库"""
@@ -293,14 +299,16 @@ class GoodNovelCrawler:
         """抓取榜单 (为了 1:1 排名数据，支持多种维度)"""
         CATEGORIES = GOODNOVEL_CONFIG.get("categories", {})
         if "rankings" not in CATEGORIES:
-            return
+            return 0
         
+        total_processed = 0
         ranking_types = CATEGORIES.get("ranking_types", {"Most Popular": 1})
         
         for ranking_name, base_url in CATEGORIES["rankings"].items():
             # 仅抓取默认的 Most Popular (type=1) 来代表该二级分类，并保持 10 条数据
             url = f"{base_url}?type=1"
-            await self._scrape_ranking_via_page(ranking_name, url)
+            total_processed += await self._scrape_ranking_via_page(ranking_name, url)
+        return total_processed
 
     async def _scrape_ranking_via_page(self, ranking_name: str, url: str):
         """使用 Playwright 抓取榜单页并提取排名"""
@@ -452,9 +460,13 @@ class GoodNovelCrawler:
                     task = asyncio.create_task(self._fetch_and_update_details(r["external_id"], r["book_url"]))
                     self.detail_tasks.add(task)
                     task.add_done_callback(self.detail_tasks.discard)
+                
+                return len(top_30_records)
+            return 0
 
         except Exception as e:
             logger.error(f"❌ 抓取榜单 {ranking_name} 失败: {e}")
+            return 0
         finally:
             await page.close()
 

@@ -102,8 +102,15 @@ class FeishuBot:
         platform_statuses = summary_data.get('platforms', {})
         status_text = ""
         for p, info in platform_statuses.items():
-            icon = "✅" if info.get('success') else "❌"
-            status_text += f"{icon} **{p}**: {info.get('count', 0)} 本\n"
+            status_emoji = "✅" if info.get('success') else "❌"
+            count_val = info.get('count', 0)
+            
+            if count_val == "已更新":
+                count_str = "已更新"
+            else:
+                count_str = f"{count_val} 本"
+            
+            status_text += f"{status_emoji} **{p}**: {count_str}\n"
         
         if status_text:
             card["elements"].append({

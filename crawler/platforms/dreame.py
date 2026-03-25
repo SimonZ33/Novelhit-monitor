@@ -37,7 +37,7 @@ class DreameCrawler:
     async def start(self):
         """开始采集任务 (全量)"""
         logger.info("🚀 Dreame 爬虫启动中 (全量)...")
-        await self._run_task(run_genres=True, run_rankings=True)
+        return await self._run_task(run_genres=True, run_rankings=True)
 
     async def run_rankings(self):
         """仅运行排行榜同步"""
@@ -48,6 +48,7 @@ class DreameCrawler:
         """核心运行逻辑"""
         # 加载标签规则
         self.tag_matcher.load_rules()
+        total_count = 0
         
         async with async_playwright() as p:
             # 浏览器初始化
@@ -63,7 +64,7 @@ class DreameCrawler:
                 genres = DREAME_CONFIG["categories"].get("genres", {})
                 for name, url in genres.items():
                     logger.info(f"📚 处理分类: {name}")
-                    await self.scrape_category(name, url, is_ranking=False, prefix="Genres")
+                    total_count += await self.scrape_category(name, url, is_ranking=False, prefix="Genres")
                     await StealthUtils.human_like_delay(3000, 6000)
 
             # 2. 处理 Rankings
@@ -71,11 +72,12 @@ class DreameCrawler:
                 rankings = DREAME_CONFIG["categories"].get("rankings", {})
                 for name, url in rankings.items():
                     logger.info(f"🏆 处理榜单: {name}")
-                    await self.scrape_category(name, url, is_ranking=True, prefix="Rankings")
+                    total_count += await self.scrape_category(name, url, is_ranking=True, prefix="Rankings")
                     await StealthUtils.human_like_delay(3000, 6000)
 
             if self.browser: await self.browser.close()
-            logger.info("✅ Dreame 任务处理完成")
+            logger.info(f"✅ Dreame 任务处理完成，共处理 {total_count} 本书籍")
+            return total_count
 
     async def scrape_category(self, category_name, url, is_ranking=False, prefix=""):
         """爬取单个分类/榜单"""
@@ -308,7 +310,7 @@ class DreameCrawler:
                                 Database.bulk_upsert_rankings(ranking_records)
                 
                 logger.info(f"  ✅ 第 {current_page} 页处理完成，累计入库: {total_books}")
-                
+            return total_books
         finally:
             await page.close()
 

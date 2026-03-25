@@ -55,12 +55,13 @@ class EpubCrawler:
             # 初始化匹配规则
             TagMatcher.load_rules()
 
+            total_saved = 0
             for category_name, config in CATEGORIES.items():
                 if run_rankings_only and category_name != "Rankings":
                     continue
                     
                 logger.info(f"📚 处理分类: {category_name} (Max Pages: {config['max_pages']}, Min Reads: {config['min_reads']})")
-                await self.scrape_category(
+                total_saved += await self.scrape_category(
                     category_name,
                     config["url"],
                     config["max_pages"],
@@ -70,7 +71,8 @@ class EpubCrawler:
                 await StealthUtils.human_like_delay(5000, 10000)
 
             if self.browser: await self.browser.close()
-            logger.info("✅ Epub 任务全部完成")
+            logger.info(f"✅ Epub 任务全部完成，共处理 {total_saved} 本书籍")
+            return total_saved
 
     async def scrape_category(self, category_name, base_url, max_pages, min_reads=0):
         """抓取分类的分页列表 (支持翻页或滚动)"""
@@ -129,6 +131,7 @@ class EpubCrawler:
                     if not await page.query_selector('.pagination .next, a[rel="next"]'): break
                     await StealthUtils.human_like_delay(2000, 5000)
 
+            return total_saved
         finally:
             await page.close()
 
