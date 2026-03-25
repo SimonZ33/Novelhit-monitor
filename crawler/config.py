@@ -237,7 +237,7 @@ GOODNOVEL_CONFIG = {
 # Galatea 配置
 GALATEA_CONFIG = {
     # 并发抓取详情页的数量
-    "concurrency": int(os.getenv("GALATEA_CONCURRENCY", 2)),
+    "concurrency": int(os.getenv("GALATEA_CONCURRENCY", 4)),
     # 分类抓取规则 (分类名: 官方分类URL)
     "categories": {
         "New Release":           "https://galatea.com/en/c/40",    # 新上架书籍
