@@ -1,5 +1,5 @@
 # GitHub Actions 每日爬虫定时任务
-# 触发时间：UTC 18:00（= 北京时间 02:00 次日）
+# 触发时间：UTC 23:00（= 北京时间 07:00 翌日）
 #
 # 必须在 GitHub 仓库 Settings -> Secrets and variables -> Actions 中配置：
 #   DATABASE_URL   - Neon PostgreSQL 连接字符串
@@ -11,8 +11,8 @@ name: Daily Novel Crawler
 
 on:
   schedule:
-    # UTC 18:00 = 北京时间 02:00（翌日）
-    - cron: '0 18 * * *'
+    # UTC 23:00 = 北京时间 07:00（翌日）
+    - cron: '0 23 * * *'
   # 支持手动触发（用于调试/补跑）
   workflow_dispatch:
     inputs:

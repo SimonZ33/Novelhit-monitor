@@ -144,18 +144,58 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
         detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
         rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
         
-        # 如果没有传入平台统计，则尝试从数据库或其他地方获取
+        # 如果没有传入平台统计，则尝试从数据库获取当天的抓取记录
         if platforms_stats is None:
-            platforms_stats = {
-                "Joyread": {"success": True, "count": 0},
-                "Epub": {"success": True, "count": 0},
-                "Galatea": {"success": True, "count": 0},
-                "GoodNovel": {"success": True, "count": 0},
-                "Dreame": {"success": True, "count": 0},
-                "Moboreader": {"success": True, "count": 0},
-                "Amazon": {"success": True, "count": 0},
-                "Wattpad": {"success": True, "count": 0},
-            }
+            try:
+                # 统计过去 24 小时内更新过的书籍数量
+                # 这避免了跨时区带来的 CURRENT_DATE (午夜) 切换问题，也适配 GitHub Actions 任何时间的执行
+                stats_query = """
+                    SELECT platform, COUNT(*) as count
+                    FROM books
+                    WHERE updated_at >= NOW() - INTERVAL '24 HOURS'
+                    GROUP BY platform
+                """
+                rows = Database.fetch_all(stats_query)
+                
+                # 初始化默认结构
+                platforms_stats = {
+                    "Joyread": {"success": True, "count": 0},
+                    "Epub": {"success": True, "count": 0},
+                    "Galatea": {"success": True, "count": 0},
+                    "GoodNovel": {"success": True, "count": 0},
+                    "Dreame": {"success": True, "count": 0},
+                    "Moboreader": {"success": True, "count": 0},
+                    "Amazon": {"success": True, "count": 0},
+                    "Wattpad": {"success": True, "count": 0},
+                }
+                
+                # 使用数据库结果填充
+                found_platforms = False
+                for row in rows:
+                    p_name, p_count = row
+                    # 匹配平台名称（忽略大小写，因为数据库和代码中可能有差异）
+                    for key in platforms_stats.keys():
+                        if key.lower() == p_name.lower():
+                            platforms_stats[key]["count"] = p_count
+                            found_platforms = True
+                            break
+                
+                if not found_platforms:
+                    logger.warning("⚠️ 数据库中未找到当天的抓取记录（book_snapshots）")
+                    
+            except Exception as e:
+                logger.error(f"❌ 从数据库获取抓取统计失败: {e}")
+                # 回退到全 0 默认值
+                platforms_stats = {
+                    "Joyread": {"success": True, "count": 0},
+                    "Epub": {"success": True, "count": 0},
+                    "Galatea": {"success": True, "count": 0},
+                    "GoodNovel": {"success": True, "count": 0},
+                    "Dreame": {"success": True, "count": 0},
+                    "Moboreader": {"success": True, "count": 0},
+                    "Amazon": {"success": True, "count": 0},
+                    "Wattpad": {"success": True, "count": 0},
+                }
 
         bot = FeishuBot()
         summary = {
