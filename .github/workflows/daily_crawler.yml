@@ -12,6 +12,7 @@ name: Daily Novel Crawler
 on:
   schedule:
     # UTC 23:00 = 北京时间 07:00（翌日）
+    # 恢复为每日运行，确保趋势曲线数据点连续、不产生断层
     - cron: '0 23 * * *'
   # 支持手动触发（用于调试/补跑）
   workflow_dispatch:

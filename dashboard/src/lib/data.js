@@ -153,34 +153,34 @@ export const getBooks = cache(async (params = {}) => {
 
     if (platform) {
         queryValues.push(platform);
-        whereParts.push(`platform = $${queryValues.length}`);
+        whereParts.push(`b.platform = $${queryValues.length}`);
     }
 
     // 更新：状态筛选现在支持全平台模式
     if (status && status !== 'all') {
         if (status === 'completed') {
-            whereParts.push(`(is_completed = true OR status = 'Completed')`);
+            whereParts.push(`(b.is_completed = true OR b.status = 'Completed')`);
         } else if (status === 'ongoing') {
-            whereParts.push(`((is_completed = false AND status != 'Completed') OR status = 'Ongoing')`);
+            whereParts.push(`((b.is_completed = false AND b.status != 'Completed') OR b.status = 'Ongoing')`);
         }
     }
 
     // 新增：时间跨度过滤逻辑 (PostgreSQL 语法)
     if (updatedWithin && updatedWithin !== 'all') {
         if (updatedWithin === '24h') {
-            whereParts.push(`updated_at >= NOW() - INTERVAL '24 hours'`);
+            whereParts.push(`b.updated_at >= NOW() - INTERVAL '24 hours'`);
         } else if (updatedWithin === '48h') {
-            whereParts.push(`updated_at >= NOW() - INTERVAL '48 hours'`);
+            whereParts.push(`b.updated_at >= NOW() - INTERVAL '48 hours'`);
         } else if (updatedWithin === '3d') {
-            whereParts.push(`updated_at >= NOW() - INTERVAL '3 days'`);
+            whereParts.push(`b.updated_at >= NOW() - INTERVAL '3 days'`);
         } else if (updatedWithin === '7d') {
-            whereParts.push(`updated_at >= NOW() - INTERVAL '7 days'`);
+            whereParts.push(`b.updated_at >= NOW() - INTERVAL '7 days'`);
         }
     }
 
     // --- Amazon Specific Filter ---
     if (platform === 'amazon') {
-        whereParts.push(`review_count >= 100`);
+        whereParts.push(`b.review_count >= 100`);
     }
 
     if (tag || (platform === 'amazon' && dimension === '0')) {
@@ -190,10 +190,10 @@ export const getBooks = cache(async (params = {}) => {
             if (tag) {
                 // Simplified matching for Amazon: Type + Genre combinations
                 queryValues.push(tagPattern);
-                whereParts.push(`category ILIKE $${queryValues.length}`);
+                whereParts.push(`b.category ILIKE $${queryValues.length}`);
             } else {
                 // Total ALL for Amazon: Match anything with Popular or New
-                whereParts.push(`(category ILIKE '%Popular%' OR category ILIKE '%New%')`);
+                whereParts.push(`(b.category ILIKE '%Popular%' OR b.category ILIKE '%New%')`);
             }
         } else if (tag) {
             // dimension === '1' (Trans-platform Tags) or general category/standard_tags search
@@ -243,7 +243,7 @@ export const getBooks = cache(async (params = {}) => {
                     // Precise match for category or matching standard_tags
                     queryValues.push(tag);
                     const tagIdx = queryValues.length;
-                    whereParts.push(`(category = $${tagIdx} OR category ILIKE $${tagIdx} OR EXISTS (SELECT 1 FROM unnest(standard_tags) t WHERE t ILIKE $${tagIdx}))`);
+                    whereParts.push(`(b.category = $${tagIdx} OR b.category ILIKE $${tagIdx} OR EXISTS (SELECT 1 FROM unnest(b.standard_tags) t WHERE t ILIKE $${tagIdx}))`);
                 }
             }
         }
@@ -259,11 +259,11 @@ export const getBooks = cache(async (params = {}) => {
         // Amazon sub-categories: "Romance Popular" -> ILIKE '%Popular%' AND ILIKE '%Romance%'
         if (type && type.includes(' ')) {
             const parts = type.split(' ');
-            const conditions = parts.map((_, i) => `category ILIKE $${queryValues.length + i + 1}`);
+            const conditions = parts.map((_, i) => `b.category ILIKE $${queryValues.length + i + 1}`);
             whereParts.push(`(${conditions.join(' AND ')})`);
             parts.forEach(p => queryValues.push(`%${p}%`));
         } else if (type) {
-            whereParts.push(`category ILIKE $${queryValues.length + 1}`);
+            whereParts.push(`b.category ILIKE $${queryValues.length + 1}`);
             queryValues.push(`%${type}%`);
         }
     } else if (platform !== 'amazon') {
@@ -278,6 +278,7 @@ export const getBooks = cache(async (params = {}) => {
                           tagLower.includes('most tipped') ||
                           tagLower.includes('top 10') ||
                           tagLower.includes('hottest') ||
+                          tagLower.includes('hot') ||
                           tagLower.includes('top rated') ||
                           typeLower.includes('hottest') ||
                           typeLower.includes('top rated');
@@ -396,41 +397,80 @@ export const getBooks = cache(async (params = {}) => {
         };
     }
 
-    // --- 核心查询构建 (针对排行榜进行 JOIN 优化) ---
-    const isRankingsMode = (effectiveSortField === 'rank_order' || (tag && tag.toLowerCase().includes('rank')));
+    // --- 动态趋势计算逻辑驱动 ---
+    const intervalMap = {
+        '24h': '24 hours',
+        '48h': '48 hours',
+        '3d': '3 days',
+        '7d': '7 days'
+    };
+    const selectedInterval = intervalMap[updatedWithin];
+    const isTrendsSort = sort.startsWith('trends_');
+
+    // --- 核心查询构建 ---
+    // 只有在明确处于排行榜模式且有 platform/tag 数据支撑时，才切换到关联查询 (r.category)
+    const isRankingsMode = (platform && tag && (effectiveSortField === 'rank_order' || tag.toLowerCase().includes('rank')));
     
     let fromClause = 'books b';
-    let selectFields = `b.id, b.platform, b.title, b.author, b.cover_url, b.reads, b.chapters, b.word_count, b.rating, b.review_count, b.status, b.is_completed, b.updated_at, b.external_id, b.trend_rate, b.scraped_at`;
+    // 基础字段选择
+    let selectFields = `b.id, b.platform, b.title, b.author, b.cover_url, b.reads, b.chapters, b.word_count, b.rating, b.review_count, b.status, b.is_completed, b.updated_at, b.external_id, b.trend_rate, b.scraped_at, b.category`;
     
-    if (isRankingsMode && platform && tag) {
+    if (isRankingsMode) {
         fromClause = 'books b JOIN book_rankings r ON b.id = r.book_id';
-        // 排行榜模式下，使用 r.category 作为返回分类，确保一致性
         selectFields = `b.id, b.platform, b.title, b.author, b.cover_url, b.reads, b.chapters, b.word_count, b.rating, b.review_count, b.status, b.is_completed, b.updated_at, b.external_id, b.trend_rate, b.scraped_at, r.category`;
         selectFields += `, COALESCE(r.rank_order, b.rank_order) as rank_order`;
         
-        // 别名注入：给 where 条件加上 b. 或 r. 前缀，解决 JOIN 后的列名冲突
         whereParts = whereParts.map(p => {
             let clean = p;
-            // 处理 category：对于排行榜模式，应指向映射表 r.category
-            clean = clean.replace(/category/g, 'r.category');
-            // 处理 platform：两个表都有，指向主表 b.platform
-            clean = clean.replace(/platform/g, 'b.platform');
-            // 处理 reads、is_completed、status、updated_at 等主表字段
-            clean = clean.replace(/is_completed/g, 'b.is_completed');
-            clean = clean.replace(/status/g, 'b.status');
-            clean = clean.replace(/updated_at/g, 'b.updated_at');
-            clean = clean.replace(/standard_tags/g, 'b.standard_tags');
+            // 只有处于 Rank 模式时，才将分类过滤切换到 book_rankings 视图
+            // 且使用正则表达式避免产生 b.b. 等双重前缀
+            clean = clean.replace(/\b(b\.)?category\b/g, 'r.category');
             
-            // 兜底补全：如果是一些单独存在的列如 title, description，在 JOIN 时也建议显式指定 b.
-            // 但如果已经带了 r. 或 b. 则跳过
-            if (!/^[rb]\./.test(clean) && (clean.includes('title') || clean.includes('description'))) {
-                clean = clean.replace(/title/g, 'b.title').replace(/description/g, 'b.description');
+            // 针对潜在遗漏的前缀进行补位 (仅对未打标的 title/description)
+            if (!/^[rb]\./.test(clean)) {
+                clean = clean.replace(/\b(title)\b/g, 'b.title');
+                clean = clean.replace(/\b(description)\b/g, 'b.description');
             }
-            
             return clean;
         });
     } else {
-        selectFields += `, b.category, b.rank_order`;
+        selectFields += `, b.rank_order`;
+    }
+
+    // --- 注入动态趋势计算 (核心修复) ---
+    if (selectedInterval) {
+        // 使用 LATERAL JOIN 寻找周期前的最接近快照
+        // 使用别名隔离 (h_前缀) 彻底解决 column ambiguous 歧义困扰
+        fromClause += ` LEFT JOIN LATERAL (
+            SELECT reads as h_reads, review_count as h_review_count, rating as h_rating 
+            FROM book_snapshots 
+            WHERE book_id = b.id AND scraped_at <= NOW() - INTERVAL '${selectedInterval}'
+            ORDER BY scraped_at DESC LIMIT 1
+        ) h ON true`;
+
+        // 计算动态趋势率：(当前 - 历史) / 历史
+        // Amazon 专用贝叶斯平滑公式的 SQL 适配版
+        const currentValSql = platform === 'amazon' 
+            ? `(LOG10(COALESCE(b.review_count, 0) + 1) * ((COALESCE(b.review_count, 0)::float / (COALESCE(b.review_count, 0) + 100)) * COALESCE(b.rating, 0) + (100.0 / (COALESCE(b.review_count, 0) + 100)) * 4.2))`
+            : `b.reads`;
+            
+        const historyValSql = platform === 'amazon' 
+            ? `(LOG10(COALESCE(h.h_review_count, 0) + 1) * ((COALESCE(h.h_review_count, 0)::float / (COALESCE(h.h_review_count, 0) + 100)) * COALESCE(h.h_rating, 0) + (100.0 / (COALESCE(h.h_review_count, 0) + 100)) * 4.2))`
+            : `COALESCE(h.h_reads, 0)`;
+
+        selectFields += `, 
+            CASE 
+                WHEN COALESCE(${historyValSql}, 0) > 0 
+                THEN ((${currentValSql} - ${historyValSql}) / ${historyValSql} * 100)
+                ELSE b.trend_rate 
+            END as dynamic_trend_rate`;
+            
+        // 如果是趋势排序，则把排序字段替换为动态计算的字段
+        if (isTrendsSort) {
+            effectiveSortField = 'dynamic_trend_rate';
+        }
+    } else {
+        selectFields += `, b.trend_rate as dynamic_trend_rate`;
     }
 
     const whereClause = whereParts.length > 0 ? `WHERE ${whereParts.join(' AND ')}` : '';
@@ -438,14 +478,10 @@ export const getBooks = cache(async (params = {}) => {
     // 并行获取总数和数据
     const countQuery = safeQuery(`SELECT COUNT(DISTINCT b.id) FROM ${fromClause} ${whereClause}`, queryValues);
 
-    // 数据查询需要额外的排序和分页参数
     const dataValues = [...queryValues, limit, offset];
     const lIdx = dataValues.length - 1;
     const oIdx = dataValues.length;
 
-    // --- Query Construction --- 
-    // If we're joining, use DISTINCT ON (b.id) to ensure each book only appears once
-    // with its best rank if it matches multiple categories.
     let finalDataQueryString = ``;
     if (isRankingsMode && platform && tag) {
         finalDataQueryString = `
@@ -459,9 +495,11 @@ export const getBooks = cache(async (params = {}) => {
             LIMIT $${lIdx} OFFSET $${oIdx}
         `;
     } else {
-        const orderByField = effectiveSortField === 'external_id' 
-            ? `CAST(NULLIF(b.external_id, '') AS NUMERIC)` 
-            : `b.${effectiveSortField}`;
+        const orderByField = effectiveSortField === 'dynamic_trend_rate'
+            ? 'dynamic_trend_rate'
+            : (effectiveSortField === 'external_id' 
+                ? `CAST(NULLIF(b.external_id, '') AS NUMERIC)` 
+                : `b.${effectiveSortField}`);
             
         finalDataQueryString = `
             SELECT ${selectFields}
@@ -476,19 +514,26 @@ export const getBooks = cache(async (params = {}) => {
 
     const [countRes, dataRes] = await Promise.all([countQuery, dataQuery]);
     const total = parseInt(countRes.rows[0].count);
-    const books = dataRes.rows.map(formatNovel);
+    const books = dataRes.rows.map(row => {
+        const novel = formatNovel(row);
+        // 特殊处理：将动态计算的趋势注入
+        if (row.dynamic_trend_rate !== undefined) {
+            novel.trendRate = parseFloat(row.dynamic_trend_rate);
+        }
+        return novel;
+    });
 
-    // V2 Optimization: For trend view, fetch the last 10 snapshots per book to render real sparklines
-    if (books.length > 0 && sort.startsWith('trends_')) {
+    // V2 Optimization: 只要进入趋势视图 (即 limit 较小时，暗示 TrendsBoard 在渲染)，或者明确要求趋势排序，就获取快照
+    if (books.length > 0 && (isTrendsSort || limit <= 20)) {
         const bookIds = books.map(b => b.id);
         const snapshotsRes = await safeQuery(`
             SELECT book_id, reads, rating, review_count, scraped_at
             FROM book_snapshots
             WHERE book_id = ANY($1)
+            AND scraped_at >= NOW() - INTERVAL '14 days'
             ORDER BY book_id, scraped_at ASC
         `, [bookIds]);
 
-        // Group snapshots by book_id
         const snapshotsMap = snapshotsRes.rows.reduce((acc, s) => {
             if (!acc[s.book_id]) acc[s.book_id] = [];
             acc[s.book_id].push({
@@ -500,7 +545,6 @@ export const getBooks = cache(async (params = {}) => {
             return acc;
         }, {});
 
-        // Attach snapshots to book objects
         books.forEach(b => {
             b.history = snapshotsMap[b.id] || [];
         });

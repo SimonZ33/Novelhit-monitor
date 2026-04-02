@@ -220,8 +220,8 @@ class WattpadCrawler:
             
             logger.info(f"  🔄 滚动第 {scroll_round + 1} 轮，当前累计去重 story 数: {len(seen_ids)}")
             
-            if len(seen_ids) >= 100:
-                logger.info(f"  ✅ 已抓满至少 100 项故事")
+            if len(seen_ids) >= 200:
+                logger.info(f"  ✅ 已抓满至少 200 项故事")
                 break
                 
             await page.evaluate("window.scrollBy(0, 1000)")
@@ -239,65 +239,101 @@ class WattpadCrawler:
             if sid not in final_seen:
                 final_seen.add(sid)
                 final_ids.append(sid)
-                if len(final_ids) >= 100:
+                if len(final_ids) >= 200:
                     break
         
         return final_ids
 
     async def fetch_details_batch(self, story_ids, genre_name, group_name):
-        """批量调用 API 获取详情"""
+        """批量获取详情并执行策略化排序 (Hot 原样, New 按阅读数降序)"""
         logger.info(f"  📥 正在获取 {len(story_ids)} 本书的详细元数据...")
-        books = []
-        # 按题材匹配阈值
+        
+        # 题材配置阈值
         threshold = WATTPAD_CONFIG.get("thresholds", {}).get(genre_name, 0)
         is_new = group_name == "new"
         full_category_name = f"{genre_name} {group_name.capitalize()}" if group_name != "special" else genre_name
         
+        # 设定核心过滤标准 (2024.1.1 之后 & 剔除印度标签)
+        FILTER_DATE = datetime(2024, 1, 1)
+        BLACK_TAGS = {'india', 'indian', 'wattpadindia', 'hindi'}
+        
+        # 1. 并发请求详情 (引入信号量控制并发，防止 429/403)
+        sem = asyncio.Semaphore(10)
+        results_map = {}
         async with aiohttp.ClientSession() as session:
-            # 使用 gather 并发获取详情
-            tasks = [self.fetch_single_story(session, s_id) for s_id in story_ids]
+            tasks = [self.fetch_single_story(session, s_id, sem) for s_id in story_ids]
             results = await asyncio.gather(*tasks)
-            
-            # 过滤空值
-            valid_results = [r for r in results if r]
-            
-            for idx, data in enumerate(valid_results):
-                try:
-                    reads = data.get('readCount', 0)
-                    # 过滤阈值 (针对 New 类别)
-                    if is_new and reads < threshold:
-                        continue
-                        
-                    # 提取元数据
-                    book_data = {
-                        'platform': 'wattpad',
-                        'external_id': str(data.get('id', '')),
-                        'title': data.get('title', '').strip(),
-                        'author': data.get('user', {}).get('name', 'Unknown'),
-                        'book_url': data.get('url', f"https://www.wattpad.com/story/{data.get('id')}"),
-                        'cover_url': data.get('cover', ''),
-                        'reads': reads,
-                        'votes': data.get('voteCount', 0),
-                        'chapters': data.get('numParts', 0),
-                        'review_count': data.get('commentCount', 0),
-                        'rating': 0.0, # Wattpad 无原生 5 分制评分
-                        'status': 'Completed' if data.get('completed') else 'Ongoing',
-                        'description': data.get('description', ''),
-                        'publication_date': data.get('createDate', ''),
-                        'original_tags': data.get('tags', []),
-                        'standard_tags': self.tag_matcher.match([data.get('title', '')] + data.get('tags', [])),
-                        'category': full_category_name,
-                        'rank_order': idx + 1 # 初始顺应列表爬取顺序
-                    }
-                    books.append(book_data)
-                except Exception as e:
-                    logger.warning(f"解析详情失败: {e}")
+            for res in results:
+                if res and str(res.get('id')):
+                    results_map[str(res.get('id'))] = res
+        
+        # 2. 按采集时的原始物理顺序重新组装
+        books = []
+        for s_id in story_ids:
+            data = results_map.get(str(s_id))
+            if not data:
+                continue
+                
+            try:
+                # --- 核心过滤逻辑 ---
+                # A. 时间过滤 (仅限 2024-01-01 之后)
+                create_date_str = data.get('createDate', '')
+                if create_date_str:
+                    try:
+                        # Wattpad 日期格式通常为 "2024-03-20T12:00:00Z"
+                        create_date = datetime.strptime(create_date_str[:10], "%Y-%m-%d")
+                        if create_date < FILTER_DATE:
+                            continue
+                    except:
+                        pass
+                
+                # B. 类别与标签过滤 (剔除印度标签)
+                tags = [t.lower() for t in data.get('tags', [])]
+                if any(bt in tags for bt in BLACK_TAGS):
+                    continue
+                
+                # C. 阅读量阈值过滤
+                reads = data.get('readCount', 0)
+                if is_new and reads < threshold:
+                    continue
+                    
+                book_data = {
+                    'platform': 'wattpad',
+                    'external_id': str(data.get('id', '')),
+                    'title': data.get('title', '').strip(),
+                    'author': data.get('user', {}).get('name', 'Unknown'),
+                    'book_url': data.get('url', f"https://www.wattpad.com/story/{data.get('id')}"),
+                    'cover_url': data.get('cover', ''),
+                    'reads': reads,
+                    'votes': data.get('voteCount', 0),
+                    'chapters': data.get('numParts', 0),
+                    'review_count': data.get('commentCount', 0),
+                    'rating': 0.0,
+                    'status': 'Completed' if data.get('completed') else 'Ongoing',
+                    'description': data.get('description', ''),
+                    'publication_date': data.get('createDate', ''),
+                    'original_tags': data.get('tags', []),
+                    'standard_tags': self.tag_matcher.match([data.get('title', '')] + data.get('tags', [])),
+                    'category': full_category_name,
+                    'rank_order': 0 # 临时占位，稍后如果是 Hot 则直接赋值
+                }
+                books.append(book_data)
+            except Exception as e:
+                logger.warning(f"解析详情失败: {e}")
 
-        # 如果是 New 类别，按阅读量重排
+        # 3. 策略化全量排序权重处理
         if is_new:
+            # NEW 分类: 阅读数 (Reads) 降序
             books.sort(key=lambda x: x['reads'], reverse=True)
-            for i, b in enumerate(books):
-                b['rank_order'] = i + 1
+            logger.info(f"  🔥 NEW 榜单通过 Reads [降序] 对 {len(books)} 本书进行了强制重排")
+        else:
+            # HOT 榜单: 保持采集时的原样顺序 (即 story_ids 里的顺序)
+            # 由于上面循环已经是按 story_ids 顺序 append 的，此处仅需标记 rank 即可
+            logger.info(f"  🚀 HOT 榜单已成功复刻官网原始热度次序")
+
+        # 4. 最终分发 rank_order 编码
+        for i, b in enumerate(books):
+            b['rank_order'] = i + 1
                 
         return books
 

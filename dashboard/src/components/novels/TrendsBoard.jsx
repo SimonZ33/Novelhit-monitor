@@ -41,13 +41,36 @@ export default function TrendsBoard({ books, platform, isLoading, trendType }) {
     return (
         <div className="trends-board-container" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
             {books.slice(0, 20).map((novel, index) => {
-                // 确保趋势判定匹配，或者兼容后端返回的真实数据
-                const rate = novel.trendRate || 0;
-                // 如果数据未被计算，给一个默认的正负符号（仅做UI回退）
-                const displayRate = (Math.abs(rate) * 100).toFixed(1);
+                const history = novel.history || [];
+                const isNew = history.length < 2;
                 
-                // 强制根据趋势类型判定颜色（rise = 红色上升，fall = 绿色下降）
-                const isRise = rate >= 0;
+                // --- 实时计算趋势 (修复文字与曲线不一致的问题) ---
+                let rate = novel.trendRate || 0;
+                if (!isNew) {
+                    const first = parseFloat(history[0].reads || history[0].rating || 0);
+                    const last = parseFloat(history[history.length - 1].reads || history[history.length - 1].rating || 0);
+                    if (first > 0 && last > 0) {
+                        rate = ((last - first) / first) * 100;
+                    }
+                }
+                
+                const displayRate = (Math.abs(rate)).toFixed(1);
+                
+                // 状态判定优先级：新入库 > 上升 > 下降 > 持平
+                const isStable = !isNew && Math.abs(rate) < 0.001;
+                const isRise = !isNew && rate > 0.001;
+                const isFall = !isNew && rate < -0.001;
+                
+                // 视觉配色: 涨红 跌绿 (修正 NEW 与 Rise 的色彩一致性)
+                let badgeColor = isRise ? '#ef4444' : (isFall ? '#10b981' : '#94a3b8');
+                let badgeBg = isRise ? 'rgba(239, 68, 68, 0.15)' : (isFall ? 'rgba(16, 185, 129, 0.15)' : 'rgba(255, 255, 255, 0.05)');
+                let badgeBorder = isRise ? 'rgba(239, 68, 68, 0.2)' : (isFall ? 'rgba(16, 185, 129, 0.2)' : 'var(--border-glass)');
+
+                if (isNew) {
+                    badgeColor = '#ef4444'; // Red for NEW
+                    badgeBg = 'rgba(239, 68, 68, 0.15)';
+                    badgeBorder = 'rgba(239, 68, 68, 0.2)';
+                }
                 
                 // 排名样式
                 let rankStyle = { color: 'var(--text-muted)' };
@@ -97,7 +120,7 @@ export default function TrendsBoard({ books, platform, isLoading, trendType }) {
                                         </span>
                                         <span style={{ width: '1px', height: '10px', background: 'var(--border-glass)' }}></span>
                                         <span style={{ 
-                                            color: '#60a5fa', 
+                                            color: (isNew || rate > 0) ? '#ef4444' : (rate < 0 ? '#10b981' : '#60a5fa'), 
                                             fontSize: '0.75rem',
                                             fontWeight: '700',
                                             display: 'flex',
@@ -111,7 +134,7 @@ export default function TrendsBoard({ books, platform, isLoading, trendType }) {
                                 ) : (
                                     <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                         <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                                        {formatNumber(novel.reads)} Reads
+                                        {formatNumber(novel.reads)} {t('common.reads', language)}
                                     </span>
                                 )}
                             </div>
@@ -120,9 +143,9 @@ export default function TrendsBoard({ books, platform, isLoading, trendType }) {
                         {/* 走势数据区 */}
                         <div className="trend-visuals" style={{ display: 'flex', alignItems: 'center', gap: '16px', flexShrink: 0 }}>
                             <div className="trend-sparkline" style={{ paddingRight: '12px' }}>
-                                <Sparkline type={isRise ? 'rise' : 'fall'} data={novel.history || []} platform={platform} />
+                                <Sparkline type={isNew ? 'stable' : (isRise ? 'rise' : (isFall ? 'fall' : 'stable'))} data={history} platform={platform} />
                             </div>
-                            <div className={`trend-badge-pill ${isRise ? 'rise' : 'fall'}`} style={{
+                            <div className={`trend-badge-pill ${isNew ? 'new' : (isRise ? 'rise' : (isFall ? 'fall' : 'stable'))}`} style={{
                                 padding: '4px 10px',
                                 borderRadius: '20px',
                                 fontSize: '0.85rem',
@@ -131,24 +154,24 @@ export default function TrendsBoard({ books, platform, isLoading, trendType }) {
                                 display: 'flex',
                                 alignItems: 'center',
                                 gap: '4px',
-                                background: isRise ? 'rgba(239, 68, 68, 0.15)' : 'rgba(16, 185, 129, 0.15)',
-                                color: isRise ? '#f87171' : '#34d399',
-                                border: `1px solid ${isRise ? 'rgba(239, 68, 68, 0.2)' : 'rgba(16, 185, 129, 0.2)'}`,
+                                background: badgeBg,
+                                color: badgeColor,
+                                border: `1px solid ${badgeBorder}`,
                                 minWidth: '100px',
                                 justifyContent: 'center'
                             }}>
-                                {isRise ? (
-                                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline>
-                                        <polyline points="17 6 23 6 23 12"></polyline>
-                                    </svg>
+                                {isNew ? (
+                                    <span style={{ fontSize: '1.1rem', lineHeight: 1 }}>↑</span>
+                                ) : isStable ? (
+                                    <span style={{ fontSize: '1.1rem', lineHeight: 1 }}>→</span>
+                                ) : isRise ? (
+                                    <span style={{ fontSize: '1.1rem', lineHeight: 1 }}>↑</span>
                                 ) : (
-                                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="23 18 13.5 8.5 8.5 13.5 1 6"></polyline>
-                                        <polyline points="17 18 23 18 23 12"></polyline>
-                                    </svg>
+                                    <span style={{ fontSize: '1.1rem', lineHeight: 1 }}>↓</span>
                                 )}
-                                {isRise ? '上升' : '下降'} {displayRate}%
+                                <span style={{ marginLeft: '2px' }}>
+                                    {isNew ? 'NEW' : (isStable ? '0.0%' : `${displayRate}%`)}
+                                </span>
                             </div>
                         </div>
                     </Link>

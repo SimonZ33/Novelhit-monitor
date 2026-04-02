@@ -42,7 +42,7 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
     sort: searchParams.get('sort') || PLATFORMS[platform]?.defaultSort || 'reads',
     order: searchParams.get('order') || null,
     status: searchParams.get('status') || 'all',
-    updatedWithin: searchParams.get('updatedWithin') || 'all',
+    updatedWithin: searchParams.get('updatedWithin') || (viewMode === 'trends' ? '7d' : 'all'),
   };
 
   const queryParams = isTagMode

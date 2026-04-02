@@ -24,10 +24,15 @@ export default function NovelHeader({ novel }) {
     // 计算趋势增长率 (最近 vs 最早)
     const calculateTrend = () => {
         if (!novel.history || novel.history.length < 2) return null;
-        const first = novel.history[0].reads || novel.history[0].rating || 0;
-        const last = novel.history[novel.history.length - 1].reads || novel.history[novel.history.length - 1].rating || 0;
-        if (first === 0) return last > 0 ? 100 : 0;
-        return ((last - first) / first * 100).toFixed(1);
+        
+        const first = parseFloat(novel.history[0].reads || novel.history[0].rating || 0);
+        const last = parseFloat(novel.history[novel.history.length - 1].reads || novel.history[novel.history.length - 1].rating || 0);
+        
+        if (isNaN(first) || isNaN(last)) return null;
+        if (first === 0) return last > 0 ? 'NEW' : '0.0';
+        
+        const rate = (last - first) / first * 100;
+        return isFinite(rate) ? rate.toFixed(1) : '999+';
     };
 
     const trendRate = calculateTrend();
@@ -148,12 +153,16 @@ export default function NovelHeader({ novel }) {
                                 <span style={{ 
                                     fontSize: '0.9rem', 
                                     fontWeight: '700', 
-                                    color: trendRate >= 0 ? '#f87171' : '#34d399',
+                                    color: (trendRate === 'NEW' || parseFloat(trendRate) > 0) ? '#ef4444' : (parseFloat(trendRate) < 0 ? '#10b981' : '#94a3b8'),
                                     display: 'flex',
                                     alignItems: 'center',
                                     gap: '4px'
                                 }}>
-                                    {trendRate >= 0 ? '↑' : '↓'} {Math.abs(trendRate)}%
+                                    {trendRate === 'NEW' ? '↑ NEW' : (
+                                        <>
+                                            {parseFloat(trendRate) > 0 ? '↑' : (parseFloat(trendRate) < 0 ? '↓' : '→')} {Math.abs(parseFloat(trendRate))}%
+                                        </>
+                                    )}
                                 </span>
                             )}
                         </div>

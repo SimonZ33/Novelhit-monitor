@@ -278,31 +278,55 @@ def print_usage():
 
 
 async def main():
-    """主函数"""
-    platform = sys.argv[1].lower() if len(sys.argv) > 1 else 'all'
+    """主逻辑入口 - 包含计时与通知触发"""
+    start_time = time.time()
+    arg = sys.argv[1].lower() if len(sys.argv) > 1 else 'all'
     
-    if platform == 'amazon':
-        await run_amazon()
-    elif platform == 'wattpad':
-        await run_wattpad()
-    elif platform == 'epub':
-        await run_epub()
-    elif platform == 'galatea':
-        await run_galatea()
-    elif platform == 'goodnovel':
-        await run_goodnovel()
-    elif platform == 'dreame':
-        await run_dreame()
-    elif platform == 'joyread':
-        await run_joyread()
-    elif platform == 'moboreader':
-        await run_moboreader()
-    elif platform == 'all':
+    if arg == 'help' or arg == '--help' or arg == '-h':
+        print_usage()
+        return
+
+    platforms_stats = {}
+    
+    # 1. 执行具体任务
+    if arg == 'all':
         await run_all()
-    elif platform == 'notify':
+        return # run_all 内部已经处理了计时和通知
+        
+    elif arg == 'notify':
         await send_summary_notification()
+        return
+
+    # 映射表
+    platform_map = {
+        'amazon': ("Amazon", run_amazon),
+        'wattpad': ("Wattpad", run_wattpad),
+        'epub': ("Epub", run_epub),
+        'galatea': ("Galatea", run_galatea),
+        'goodnovel': ("GoodNovel", run_goodnovel),
+        'dreame': ("Dreame", run_dreame),
+        'joyread': ("Joyread", run_joyread),
+        'moboreader': ("Moboreader", run_moboreader),
+    }
+
+    if arg in platform_map:
+        display_name, func = platform_map[arg]
+        try:
+            count = await func()
+            platforms_stats[display_name] = {"success": True, "count": count}
+        except Exception as e:
+            logger.error(f"❌ {display_name} 任务执行失败: {e}")
+            platforms_stats[display_name] = {"success": False, "count": 0}
     else:
         print_usage()
+        return
+
+    # 2. 计算时长并触发即时战报
+    duration_sec = time.time() - start_time
+    duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
+    
+    logger.info(f"🏁 任务完成，总耗时: {duration_str}")
+    await send_summary_notification(platforms_stats, duration_str)
 
 
 if __name__ == "__main__":
@@ -310,9 +334,7 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         logger.info("\n⚠️ 用户中断, 正在安全关闭...")
-        # 给一点时间让 finally 块执行（如数据库关闭）
         sys.exit(0)
     except Exception as e:
-        logger.error(f"\n❌ 爬虫运行失败: {e}")
+        logger.error(f"\n❌ 程序终止: {e}")
         sys.exit(1)
-

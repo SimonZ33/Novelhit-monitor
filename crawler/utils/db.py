@@ -198,19 +198,52 @@ class Database:
 
     @classmethod
     def _create_snapshot_sync(cls, cur, book_id, data):
-        """记录每日数据快照（用于趋势图）"""
+        """记录数值变动快照（仅在数据有实际变化时记录，支持 Trends 实时曲线）"""
         try:
-            sql = """
-            INSERT INTO book_snapshots (book_id, reads, rating, review_count, snapshot_date)
-            VALUES (%s, %s, %s, %s, CURRENT_DATE)
-            ON CONFLICT (book_id, snapshot_date) DO UPDATE SET
-                reads = EXCLUDED.reads,
-                rating = EXCLUDED.rating,
-                review_count = EXCLUDED.review_count;
-            """
-            cur.execute(sql, (book_id, data['reads'], data['rating'], data['review_count']))
+            # 1. 获取该书籍最近的一条快照记录
+            cur.execute("""
+                SELECT reads, rating, review_count 
+                FROM book_snapshots 
+                WHERE book_id = %s 
+                ORDER BY scraped_at DESC 
+                LIMIT 1
+            """, (book_id,))
+            last_snapshot = cur.fetchone()
+
+            # 2. 判定是否需要写新快照 (引入噪声过滤逻辑，防止微小数据爆炸)
+            needs_new = False
+            if not last_snapshot:
+                needs_new = True
+            else:
+                l_reads, l_rating, l_rev = last_snapshot
+                
+                # A. 阅读量 (Reads) 过滤：变动 > 0.05% 或绝对值 > 5
+                new_reads = int(data.get('reads', 0))
+                abs_diff = abs(new_reads - l_reads)
+                reads_changed = False
+                if l_reads > 0:
+                    reads_changed = (abs_diff / l_reads >= 0.0005) or (abs_diff >= 5)
+                else:
+                    reads_changed = (new_reads > 0)
+
+                # B. 星级 (Rating) 过滤：变动 > 0.01
+                rating_changed = abs(float(data.get('rating', 0)) - float(l_rating)) >= 0.01
+                
+                # C. 评论/章节等其他强制变动
+                other_changed = (int(data.get('review_count', 0)) != l_rev)
+
+                if reads_changed or rating_changed or other_changed:
+                    needs_new = True
+            
+            if needs_new:
+                sql = """
+                INSERT INTO book_snapshots (book_id, reads, rating, review_count, snapshot_date, scraped_at)
+                VALUES (%s, %s, %s, %s, CURRENT_DATE, NOW())
+                """
+                cur.execute(sql, (book_id, data['reads'], data['rating'], data['review_count']))
+                # logger.debug(f"📊 Created new snapshot for book {book_id}")
         except Exception as e:
-            logger.warning(f"Failed to create snapshot for book {book_id}: {e}")
+            logger.warning(f"Failed to manage snapshot for book {book_id}: {e}")
 
     @classmethod
     def bulk_upsert_books(cls, books_list):

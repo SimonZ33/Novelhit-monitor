@@ -471,22 +471,7 @@ class GoodNovelCrawler:
             await page.close()
 
     async def _fetch_and_update_details(self, book_id: str, book_url: str):
-        """爬取书籍详情页并更新数据库，增加 24 小时冷却逻辑"""
-        # 1. 检查增量限制：如果 24 小时内已同步过详情，则跳过
-        try:
-            res = Database.fetch_one(
-                "SELECT last_details_synced_at, description FROM books WHERE platform = %s AND external_id = %s",
-                ("goodnovel", book_id)
-            )
-            if res:
-                last_sync, desc = res
-                from datetime import datetime, timedelta
-                if last_sync and (datetime.now() - last_sync) < timedelta(hours=24) and desc and len(desc) > 50:
-                    # logger.info(f"  ⏭️ 跳过近期已同步书籍: {book_id}")
-                    return
-        except Exception as e:
-            logger.warning(f"  ⚠️ 增量检查失败: {e}")
-
+        """爬取书籍详情页并更新数据库，确保 Trends 榜单有实时波动"""
         if self.semaphore is None:
             self.semaphore = asyncio.Semaphore(3)
 
