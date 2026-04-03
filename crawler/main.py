@@ -173,7 +173,7 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
                 found_platforms = False
                 for row in rows:
                     p_name, p_count = row
-                    # 匹配平台名称（忽略大小写，因为数据库和代码中可能有差异）
+                    # 匹配平台名称（忽略大小写，因为数据库 and 代码中可能有差异）
                     for key in platforms_stats.keys():
                         if key.lower() == p_name.lower():
                             platforms_stats[key]["count"] = p_count
@@ -321,12 +321,12 @@ async def main():
         print_usage()
         return
 
-    # 2. 计算时长并触发即时战报
+    # 2. 计算时长并打印日志 (不再自动发送单个平台的飞书通知)
     duration_sec = time.time() - start_time
     duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
     
     logger.info(f"🏁 任务完成，总耗时: {duration_str}")
-    await send_summary_notification(platforms_stats, duration_str)
+    # await send_summary_notification(platforms_stats, duration_str) # 取消单站通知
 
 
 if __name__ == "__main__":
