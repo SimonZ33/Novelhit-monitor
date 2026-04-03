@@ -329,6 +329,9 @@ async def main():
     # await send_summary_notification(platforms_stats, duration_str) # 取消单站通知
 
 
+import traceback
+
+
 if __name__ == "__main__":
     try:
         asyncio.run(main())
@@ -337,4 +340,5 @@ if __name__ == "__main__":
         sys.exit(0)
     except Exception as e:
         logger.error(f"\n❌ 程序终止: {e}")
+        traceback.print_exc()
         sys.exit(1)
