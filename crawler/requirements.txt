@@ -9,3 +9,7 @@ python-dotenv==1.0.1
 beautifulsoup4==4.12.3
 requests==2.31.0
 aiohttp==3.9.3
+httpx==0.27.0
+
+# 爬虫增强（Amazon 专属）
+amazoncaptcha==0.5.11
