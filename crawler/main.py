@@ -7,9 +7,13 @@ import sys
 import os
 import asyncio
 import logging
+import time
+import traceback
 
 # 添加项目根目录到路径
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
 
 # 配置日志
 logging.basicConfig(
@@ -18,137 +22,60 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# 飞书机器人
 from crawler.utils.feishu import FeishuBot
 from crawler.utils.db import Database
-import time
 
-
-async def run_amazon():
-    """运行Amazon爬虫"""
+async def run_platform(name: str):
+    """通用平台运行入口"""
     try:
-        from crawler.platforms.amazon import AmazonCrawler
-        logger.info("🚀 启动 Amazon 爬虫...")
-        crawler = AmazonCrawler()
-        count = await crawler.start()
-        logger.info(f"✅ Amazon 爬虫完成，处理 {count} 本书籍")
+        module_name = name.lower()
+        class_name = f"{name}Crawler"
+        
+        # 特殊类名处理
+        if module_name == "goodnovel": class_name = "GoodNovelCrawler"
+        
+        logger.info(f"🚀 正在调度平台: {name}...")
+        
+        # 动态导入
+        try:
+            module = __import__(f"crawler.platforms.{module_name}", fromlist=[class_name])
+            crawler_class = getattr(module, class_name)
+            crawler = crawler_class()
+        except (ImportError, AttributeError) as e:
+            logger.error(f"❌ 无法加载平台 {name}: {e}")
+            return 0
+        
+        # 统一调用 .run()
+        # 检查是否有 run 方法，如果没有则尝试调用 start (兼容旧爬虫)
+        if hasattr(crawler, 'run'):
+            count = await crawler.run()
+        elif hasattr(crawler, 'start'):
+            logger.warning(f"⚠️ 平台 {name} 尚未升级至 BaseCrawler (正在使用 .start() 运行)...")
+            count = await crawler.start()
+        else:
+            logger.error(f"❌ 平台 {name} 不符合 Crawler 接口规范")
+            return 0
+            
+        logger.info(f"✅ {name} 任务完成，入库 {count} 本书籍")
         return count
     except Exception as e:
-        logger.error(f"❌ Amazon 爬虫失败: {e}")
+        logger.error(f"❌ {name} 平台运行崩溃: {e}")
+        traceback.print_exc()
         return 0
-
-
-async def run_wattpad():
-    """运行Wattpad爬虫"""
-    try:
-        from crawler.platforms.wattpad import WattpadCrawler
-        logger.info("🚀 启动 Wattpad 爬虫...")
-        crawler = WattpadCrawler()
-        count = await crawler.start()
-        logger.info(f"✅ Wattpad 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Wattpad 爬虫失败: {e}")
-        return 0
-
-
-async def run_epub():
-    """运行Epub爬虫"""
-    try:
-        from crawler.platforms.epub import EpubCrawler
-        logger.info("🚀 启动 Epub 爬虫...")
-        crawler = EpubCrawler()
-        count = await crawler.start()
-        logger.info(f"✅ Epub 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Epub 爬虫失败: {e}")
-        return 0
-
-
-async def run_galatea():
-    """运行Galatea爬虫"""
-    try:
-        from crawler.platforms.galatea import GalateaCrawler
-        logger.info("🚀 启动 Galatea 爬虫...")
-        crawler = GalateaCrawler()
-        count = await crawler.start()
-        logger.info(f"✅ Galatea 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Galatea 爬虫失败: {e}")
-        return 0
-
-
-async def run_goodnovel():
-    """运行GoodNovel爬虫"""
-    try:
-        from crawler.platforms.goodnovel import GoodNovelCrawler
-        logger.info("🚀 启动 GoodNovel 爬虫...")
-        crawler = GoodNovelCrawler()
-        count = await crawler.run()
-        logger.info(f"✅ GoodNovel 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ GoodNovel 爬虫失败: {e}")
-        return 0
-
-
-async def run_dreame():
-    """运行Dreame爬虫"""
-    try:
-        from crawler.platforms.dreame import DreameCrawler
-        logger.info("🚀 启动 Dreame 爬虫...")
-        crawler = DreameCrawler()
-        count = await crawler.start()
-        logger.info(f"✅ Dreame 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Dreame 爬虫失败: {e}")
-        return 0
-
-
-async def run_joyread():
-    """运行Joyread爬虫"""
-    try:
-        from crawler.platforms.joyread import JoyreadCrawler
-        logger.info("🚀 启动 Joyread 爬虫...")
-        crawler = JoyreadCrawler()
-        count = await crawler.run()
-        logger.info(f"✅ Joyread 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Joyread 爬虫失败: {e}")
-        return 0
-
-
-async def run_moboreader():
-    """运行Moboreader爬虫"""
-    try:
-        from crawler.platforms.moboreader import MoboreaderCrawler
-        logger.info("🚀 启动 Moboreader 爬虫...")
-        crawler = MoboreaderCrawler()
-        count = await crawler.run()
-        logger.info(f"✅ Moboreader 爬虫完成，处理 {count} 本书籍")
-        return count
-    except Exception as e:
-        logger.error(f"❌ Moboreader 爬虫失败: {e}")
-        return 0
-
 
 async def send_summary_notification(platforms_stats=None, duration_str="未知"):
     """发送飞书汇总通知"""
     try:
-        # 简单统计数据
+        # 1. 基础统计
         total_books = Database.fetch_one("SELECT COUNT(*) FROM books")[0]
         detailed_count = Database.fetch_one("SELECT COUNT(*) FROM books WHERE description IS NOT NULL AND description != ''")[0]
+        
+        # 2. 耗时解析
         rate = f"{(detailed_count/total_books*100):.1f}%" if total_books > 0 else "0%"
         
-        # 如果没有传入平台统计，则尝试从数据库获取当天的抓取记录
+        # 3. 平台抓取状况汇总
         if platforms_stats is None:
             try:
-                # 统计过去 24 小时内更新过的书籍数量
-                # 这避免了跨时区带来的 CURRENT_DATE (午夜) 切换问题，也适配 GitHub Actions 任何时间的执行
                 stats_query = """
                     SELECT platform, COUNT(*) as count
                     FROM books
@@ -157,7 +84,6 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
                 """
                 rows = Database.fetch_all(stats_query)
                 
-                # 初始化默认结构
                 platforms_stats = {
                     "Joyread": {"success": True, "count": 0},
                     "Epub": {"success": True, "count": 0},
@@ -169,33 +95,15 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
                     "Wattpad": {"success": True, "count": 0},
                 }
                 
-                # 使用数据库结果填充
-                found_platforms = False
                 for row in rows:
                     p_name, p_count = row
-                    # 匹配平台名称（忽略大小写，因为数据库 and 代码中可能有差异）
                     for key in platforms_stats.keys():
                         if key.lower() == p_name.lower():
                             platforms_stats[key]["count"] = p_count
-                            found_platforms = True
                             break
-                
-                if not found_platforms:
-                    logger.warning("⚠️ 数据库中未找到当天的抓取记录（book_snapshots）")
-                    
             except Exception as e:
-                logger.error(f"❌ 从数据库获取抓取统计失败: {e}")
-                # 回退到全 0 默认值
-                platforms_stats = {
-                    "Joyread": {"success": True, "count": 0},
-                    "Epub": {"success": True, "count": 0},
-                    "Galatea": {"success": True, "count": 0},
-                    "GoodNovel": {"success": True, "count": 0},
-                    "Dreame": {"success": True, "count": 0},
-                    "Moboreader": {"success": True, "count": 0},
-                    "Amazon": {"success": True, "count": 0},
-                    "Wattpad": {"success": True, "count": 0},
-                }
+                logger.error(f"❌ 获取通知统计失败: {e}")
+                platforms_stats = {}
 
         bot = FeishuBot()
         summary = {
@@ -211,126 +119,82 @@ async def send_summary_notification(platforms_stats=None, duration_str="未知")
     except Exception as e:
         logger.error(f"❌ 发送飞书通知失败: {e}")
 
-
 async def run_all():
-    """运行所有爬虫"""
-    start_time = time.time()
-    logger.info("🚀 启动所有爬虫...")
+    """顺序运行所有爬虫 (单浏览器策略)
     
+    设计决策：
+    - 串行而非并行：避免多浏览器同时运行 → 内存可控、端口无冲突、[INIT] 只出现1次
+    - 平台间 gc.collect() 确保上一个浏览器进程完全释放后再启动下一个
+    - 如需并行，请将 MAX_CONCURRENT 改为 2，并确保系统内存 > 8GB
+    """
+    import gc
+    start_time = time.time()
+    logger.info("🚀 启动顺序调度引擎（单浏览器策略，避免资源争抢）...")
+    
+    platforms = ["Wattpad", "Amazon", "Epub", "Galatea", "GoodNovel", "Dreame", "Joyread", "Moboreader"]
     platforms_stats = {}
     
-    # 定义要运行的平台任务
-    tasks = [
-        ("Wattpad", run_wattpad),
-        ("Amazon", run_amazon),
-        ("Epub", run_epub),
-        ("Galatea", run_galatea),
-        ("GoodNovel", run_goodnovel),
-        ("Dreame", run_dreame),
-        ("Joyread", run_joyread),
-        ("Moboreader", run_moboreader),
-    ]
-    
-    for name, func in tasks:
-        try:
-            count = await func()
-            platforms_stats[name] = {"success": True, "count": count}
-        except Exception as e:
-            logger.error(f"❌ {name} 任务异常: {e}")
-            platforms_stats[name] = {"success": False, "count": 0}
+    for p in platforms:
+        logger.info(f"\n{'='*50}")
+        logger.info(f"▶️  开始调度: {p}")
+        logger.info(f"{'='*50}")
+        count = await run_platform(p)
+        platforms_stats[p] = {"success": True, "count": count}
+        
+        # 平台间显式触发 GC，确保浏览器进程彻底释放
+        gc.collect()
+        await asyncio.sleep(3)  # 给 OS 3秒回收端口和文件句柄
 
     duration_sec = time.time() - start_time
     duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
     
-    logger.info("✅ 所有爬虫完成")
-    
-    # 发送飞书通知
+    logger.info(f"🏁 所有任务结束，总耗时: {duration_str}")
     await send_summary_notification(platforms_stats, duration_str)
-
 
 def print_usage():
     """打印使用说明"""
-    print("""
-╔══════════════════════════════════════════════════════════╗
-║          小说竞对监控平台 - 爬虫启动工具                 ║
-╚══════════════════════════════════════════════════════════╝
-
-使用方法:
-    python main.py [platform]
-
-参数:
-    amazon      - 运行 Amazon 爬虫
-    wattpad     - 运行 Wattpad 爬虫
-    epub        - 运行 Epub 爬虫
-    galatea     - 运行 Galatea 爬虫
-    goodnovel   - 运行 GoodNovel 爬虫
-    dreame      - 运行 Dreame 爬虫
-    joyread     - 运行 Joyread 爬虫
-    moboreader  - 运行 Moboreader 爬虫
-    all         - 运行所有爬虫 (默认)
-    notify      - 仅运行飞书通知
-
-示例:
-    python main.py moboreader
-    python main.py joyread
-    python main.py all
-    """)
-
+    print("""使用方法: python main.py [platform|all|notify]
+平台选项: amazon, wattpad, epub, galatea, goodnovel, dreame, joyread, moboreader""")
 
 async def main():
-    """主逻辑入口 - 包含计时与通知触发"""
+    """主程序入口"""
     start_time = time.time()
     arg = sys.argv[1].lower() if len(sys.argv) > 1 else 'all'
     
-    if arg == 'help' or arg == '--help' or arg == '-h':
+    if arg in ['help', '--help', '-h']:
         print_usage()
         return
 
-    platforms_stats = {}
-    
-    # 1. 执行具体任务
     if arg == 'all':
         await run_all()
-        return # run_all 内部已经处理了计时和通知
+        return
         
-    elif arg == 'notify':
+    if arg == 'notify':
         await send_summary_notification()
         return
 
-    # 映射表
-    platform_map = {
-        'amazon': ("Amazon", run_amazon),
-        'wattpad': ("Wattpad", run_wattpad),
-        'epub': ("Epub", run_epub),
-        'galatea': ("Galatea", run_galatea),
-        'goodnovel': ("GoodNovel", run_goodnovel),
-        'dreame': ("Dreame", run_dreame),
-        'joyread': ("Joyread", run_joyread),
-        'moboreader': ("Moboreader", run_moboreader),
+    # 平台名称标准化映射
+    name_map = {
+        'amazon': "Amazon", 'wattpad': "Wattpad", 'epub': "Epub",
+        'galatea': "Galatea", 'goodnovel': "GoodNovel", 'dreame': "Dreame",
+        'joyread': "Joyread", 'moboreader': "Moboreader"
     }
 
-    if arg in platform_map:
-        display_name, func = platform_map[arg]
-        try:
-            count = await func()
-            platforms_stats[display_name] = {"success": True, "count": count}
-        except Exception as e:
-            logger.error(f"❌ {display_name} 任务执行失败: {e}")
-            platforms_stats[display_name] = {"success": False, "count": 0}
+    if arg in name_map:
+        clean_name = name_map[arg]
+        count = await run_platform(clean_name)
+        
+        duration_sec = time.time() - start_time
+        duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
+        logger.info(f"🏁 {clean_name} 执行完毕，耗时: {duration_str}")
+        # 🛡️ 修复 B3：单平台运行也发送飞书通知，确保 GitHub Actions 单 Phase 也有告警
+        await send_summary_notification(
+            {clean_name: {"success": count > 0, "count": count}},
+            duration_str
+        )
     else:
+        logger.error(f"⚠️ 未知命令: {arg}")
         print_usage()
-        return
-
-    # 2. 计算时长并打印日志 (不再自动发送单个平台的飞书通知)
-    duration_sec = time.time() - start_time
-    duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
-    
-    logger.info(f"🏁 任务完成，总耗时: {duration_str}")
-    # await send_summary_notification(platforms_stats, duration_str) # 取消单站通知
-
-
-import traceback
-
 
 if __name__ == "__main__":
     try:
@@ -339,6 +203,6 @@ if __name__ == "__main__":
         logger.info("\n⚠️ 用户中断, 正在安全关闭...")
         sys.exit(0)
     except Exception as e:
-        logger.error(f"\n❌ 程序终止: {e}")
+        logger.error(f"\n❌ 终端级崩溃: {e}")
         traceback.print_exc()
         sys.exit(1)

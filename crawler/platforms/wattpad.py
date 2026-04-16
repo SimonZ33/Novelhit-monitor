@@ -1,361 +1,278 @@
 """
-Wattpad 模拟浏览器 + API 混合爬虫
-1. 使用 Playwright 采集列表页 Story ID (绕过 V4 列表接口封锁)
-2. 使用 V3 API 批量获取详细元数据 (Author, Votes, Parts, Comments, Date)
+Wattpad 模拟浏览器 + API 混合爬虫 (基类标准版)
+1. 使用 Browser 采集列表页 Story ID
+2. 使用 V3 API 批量获取元数据
 """
 
-import sys
-import os
 import asyncio
 import logging
-import random
+import sys
+import os
 import re
-from datetime import datetime
-from playwright.async_api import async_playwright
+import random
 import aiohttp
+from datetime import datetime
 
-# 添加项目根目录到路径
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode
+
+# 将项目根目录添加到路径
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
 
 from crawler.utils.db import Database
 from crawler.utils.tag_matcher import TagMatcher
 from crawler.utils.stealth_utils import StealthUtils
-from crawler.config import WATTPAD_CONFIG
+from crawler.config import WATTPAD_CONFIG, BROWSER_CONFIG, CRAWLER_CONFIG
+from crawler.platforms.base import BaseCrawler
 
-# 配置日志
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(levelname)s - %(message)s',
-    handlers=[
-        logging.FileHandler('wattpad_playwright.log', encoding='utf-8'),
-        logging.StreamHandler()
-    ]
-)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-class WattpadCrawler:
-    """Wattpad Playwright + API 混合爬虫"""
+class WattpadCrawler(BaseCrawler):
+    """Wattpad 混合爬虫 - 继承自 BaseCrawler"""
+    platform = "wattpad"
     
-    def __init__(self, headless=True):
-        self.db = Database()
-        self.tag_matcher = TagMatcher()
-        self.headless = headless
+    def __init__(self):
+        super().__init__()
         self.api_url_template = "https://www.wattpad.com/api/v3/stories/{id}"
-        logger.info(f"🚀 Wattpad 混合爬虫初始化完成 (headless={headless})")
-    
-    async def run_rankings(self):
-        """仅运行排行榜同步"""
-        logger.info("🏆 启动 Wattpad 排行榜专项同步...")
-        # Wattpad 的特殊逻辑：直接调用核心采集，但限制分类组
-        await self.start(run_rankings_only=True)
+        self.filter_date = datetime(2023, 1, 1) # 放宽日期限制
+        self.black_tags = {'india', 'indian', 'wattpadindia', 'hindi'}
+        self.batch_size = CRAWLER_CONFIG.get("batch_size", 10)
+        self.session_reboot_limit = CRAWLER_CONFIG.get("session_reboot_limit", 15)
 
-    async def start(self, run_rankings_only=False):
-        """启动爬虫任务"""
+    async def run(self, run_rankings_only=False) -> int:
+        """核心运行入口 - 适配递归分类组"""
+        logger.info(f"🚀 {self.platform.capitalize()} 爬虫启动 (RankingOnly={run_rankings_only}) [递归架构]...")
+        TagMatcher.load_rules()
+        total_saved = 0
+        max_books = WATTPAD_CONFIG.get("max_books", 100)
+        max_per_cat = WATTPAD_CONFIG.get("max_per_cat", 40)
+        
         try:
-            # 加载标签规则
-            if not self.tag_matcher.load_rules():
-                logger.error("❌ 无法加载标签规则，爬虫停止")
-                return
-            
-            # 1. 不再进行全局清理旧数据，仅进行增量更新或分类覆盖
-            logger.info("🧹 跳过全局数据清理，以备增量或覆盖更新")
-
-            # 2. 启动浏览器
-            total_count = 0
-            async with async_playwright() as p:
-                browser, context = await StealthUtils.setup_stealth_context(p, headless=self.headless)
-                page = await context.new_page()
-                
+            async with AsyncWebCrawler(config=self.browser_config) as crawler:
                 categories_groups = WATTPAD_CONFIG.get("categories", {})
-                for group_name, genres in categories_groups.items():
-                    # 特殊逻辑：如果是排行榜模式，仅跑 special 组
-                    if run_rankings_only and group_name != "special":
-                        continue
-                        
-                    for genre_name, url in genres.items():
-                        # 构造完整的分类名称以匹配数据库
-                        # 如果是 special 分类则直接使用名称，否则拼接如 "Romance Hot"
-                        if group_name == "special":
-                            full_name = genre_name
-                        else:
-                            full_name = f"{genre_name} {group_name.capitalize()}"
-                            
-                        try:
-                            # 采集列表 ID
-                            story_ids = await self.scrape_category_ids(page, full_name, url)
-                            if not story_ids:
-                                logger.warning(f"  ⚠️ 分类 [{full_name}] 未采集到 ID")
-                                continue
-                            
-                            # 获取详情
-                            books = await self.fetch_details_batch(story_ids, genre_name, group_name)
-                            
-                            # 数据入库
-                            if books:
-                                id_map = Database.bulk_upsert_books(books)
-                                count = len(id_map) if isinstance(id_map, dict) else 0
-                                total_count += count
-                                logger.info(f"  💾 分类[{full_name}]: 成功入库 {count} 本详细数据")
-                                
-                                # 同步写入 book_rankings 历史记录
-                                if isinstance(id_map, dict) and id_map:
-                                    ranking_records = []
-                                    for book in books:
-                                        book_id = id_map.get(book.get("book_url", "").split("?")[0])
-                                        if book_id and book.get("rank_order", 0) > 0:
-                                            ranking_records.append({
-                                                "book_id": book_id,
-                                                "platform": "wattpad",
-                                                "category": full_name,
-                                                "rank_order": book["rank_order"]
-                                            })
-                                    if ranking_records:
-                                        Database.bulk_upsert_rankings(ranking_records)
-                                        logger.info(f"  🏆 分类[{full_name}]: 成功写入 {len(ranking_records)} 条排名数据")
-                        except Exception as e:
-                            logger.error(f"❌ 采集分类 [{full_name}] 失败: {e}", exc_info=True)
                 
-                await browser.close()
-            
-            logger.info("="*60)
-            logger.info(f"✅ Wattpad 采集任务全部完成，共处理 {total_count} 本书籍")
-            logger.info("="*60)
-            return total_count
-            
-        except Exception as e:
-            logger.error(f"❌ 爬虫运行异常: {e}", exc_info=True)
-            return 0
+                # 平铺所有待抓取分类
+                flat_tasks = []
+                for group_name, content in categories_groups.items():
+                    # 某些分类组可能是嵌套字典，也可能直接是 {name: url}
+                    if not isinstance(content, dict): continue
+                    
+                    for genre_name, url_or_subgroup in content.items():
+                        # 判定是否为榜单 (special 组通常是榜单)
+                        is_ranking = (group_name == "special") or ("Top 10" in genre_name)
+                        if run_rankings_only and not is_ranking:
+                            continue
+                            
+                        if isinstance(url_or_subgroup, str):
+                            full_name = genre_name if group_name == "special" else f"{genre_name} {group_name.capitalize()}"
+                            flat_tasks.append((full_name, url_or_subgroup, genre_name, group_name))
+                        elif isinstance(url_or_subgroup, dict):
+                            # 处理二级嵌套 (如果有的话)
+                            for sub_name, sub_url in url_or_subgroup.items():
+                                if isinstance(sub_url, str):
+                                    full_name = f"{genre_name} - {sub_name}"
+                                    flat_tasks.append((full_name, sub_url, genre_name, group_name))
 
-    async def scrape_category_ids(self, page, category_name, url):
-        """抓取列表页，提取 Story ID 和原始顺序"""
-        logger.info(f"📚 正在打开分类页: {category_name} -> {url}")
+                for full_name, url, genre_name, group_name in flat_tasks:
+                    if total_saved >= max_books and not run_rankings_only:
+                        break
+                        
+                    try:
+                        # 1. 采集列表 ID
+                        story_ids = await self._discover_story_ids(crawler, full_name, url)
+                        if not story_ids:
+                            logger.warning(f"  ⚠️ {full_name}: 未发现任何 Story ID，跳过")
+                            continue
+                        
+                        # 2. API 获取详情
+                        books = await self._fetch_details_via_api(story_ids, genre_name, group_name)
+                        
+                        # 3. 数据入库
+                        if books:
+                            # 如果非榜单且超过最大限制，截取
+                            if not run_rankings_only and total_saved + len(books) > max_books:
+                                remaining = max_books - total_saved
+                                books_to_save = books[:remaining]
+                            else:
+                                books_to_save = books
+                                
+                            id_map = Database.bulk_upsert_books(books_to_save)
+                            if isinstance(id_map, dict) and id_map:
+                                total_saved += len(id_map)
+                                ranking_records = []
+                                for book in books_to_save:
+                                    clean_url = book.get("book_url", "").split("?")[0]
+                                    book_id = id_map.get(clean_url)
+                                    if book_id and book.get("rank_order", 0) > 0:
+                                        ranking_records.append({
+                                            "book_id": book_id, "platform": self.platform,
+                                            "category": full_name, "rank_order": book["rank_order"]
+                                        })
+                                if ranking_records:
+                                    Database.bulk_upsert_rankings(ranking_records)
+                                logger.info(f"  ✅ {full_name}: 入库 {len(id_map)} 本 (累计: {total_saved})")
+                                    
+                    except Exception as cat_err:
+                        logger.error(f"  ❌ {full_name} 分类处理失败 (已跳过): {cat_err}")
+                        continue
+                    
+                    await asyncio.sleep(random.uniform(3, 6))
+        except Exception as e:
+            logger.error(f"❌ Wattpad 浏览器会话崩溃: {e}")
+                    
+        logger.info(f"✅ {self.platform.capitalize()} 任务完成，成功同步 {total_saved} 本书籍")
+        return total_saved
+
+    async def _discover_story_ids(self, crawler, category_name, url):
+        """发现 ID 逻辑 - 优化滚动与提取，增加 403 检测"""
+        is_top_10 = "Top 10" in category_name
+        scroll_times = self.scroll_times
+        delay_min = self.scroll_delay_min
+        delay_max = self.scroll_delay_max
+        max_per_cat = WATTPAD_CONFIG.get("max_per_cat", 200)
+
+        JS_CODE = fr"""
+        return (async () => {{
+            const isTop10 = {str(is_top_10).lower()};
+            const wait = (ms) => new Promise(r => setTimeout(r, ms));
+            
+            // 403 检测
+            if (document.title.includes("403") || document.body.innerText.includes("Access Denied")) {{
+                return {{ error: "403_FORBIDDEN" }};
+            }}
+
+            if (isTop10) {{
+                // Top 10 逻辑：等待元素加载
+                for(let i=0; i<5; i++) {{
+                    const imgs = document.querySelectorAll('img[data-testid="rank"]');
+                    if(imgs.length >= 5) break;
+                    await wait(1000);
+                }}
+                const extracted = [];
+                document.querySelectorAll('img[data-testid="rank"]').forEach(img => {{
+                    const link = img.closest('a[href*="/story/"]');
+                    if (link) {{
+                        const parts = link.href.split('/story/');
+                        if(parts.length > 1) {{
+                            const s_id = parts[1].split('-')[0].split('?')[0];
+                            if (s_id) extracted.push(s_id);
+                        }}
+                    }}
+                }});
+                return Array.from(new Set(extracted)).slice(0, 10);
+            }}
+            
+            // 通用分类列表逻辑：动态滚动抓取 (带增量检测)
+            const seenIds = new Set();
+            const scrollCount = {scroll_times};
+            let noNewCount = 0;
+            
+            for (let i = 0; i < scrollCount; i++) {{
+                const beforeCount = seenIds.size;
+                document.querySelectorAll('a[href*="/story/"]').forEach(a => {{
+                    const parts = a.href.split('/story/');
+                    if(parts.length > 1) {{
+                        const s_id = parts[1].split('-')[0].split('?')[0];
+                        if (s_id && /^\d+$/.test(s_id)) seenIds.add(s_id);
+                    }}
+                }});
+                
+                const foundNew = seenIds.size > beforeCount;
+                if (foundNew) {{
+                    noNewCount = 0;
+                }} else {{
+                    noNewCount++;
+                }}
+
+                if (seenIds.size >= {max_per_cat}) break;
+                // 如果连续 3 次滚动没发现新 ID，提前结束
+                if (noNewCount >= 3 && seenIds.size > 0) break;
+                
+                window.scrollBy(0, 2000);
+                await wait(Math.floor(Math.random() * ({delay_max} - {delay_min} + 1)) + {delay_min});
+            }}
+            return Array.from(seenIds).slice(0, {max_per_cat});
+        }})();
+        """
+        run_cfg = CrawlerRunConfig(
+            cache_mode=CacheMode.BYPASS, 
+            magic=True, 
+            js_code=[JS_CODE], 
+            wait_until="networkidle",
+            page_timeout=self.page_timeout,
+            user_agent=random.choice(StealthUtils.REAL_USER_AGENTS)  # 从真实 UA 池轮换
+        )
         
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        except:
-            await page.goto(url, wait_until="load", timeout=60000)
+            res = await crawler.arun(url=url, config=run_cfg)
+            # 🛡️ 防御：使用增强后的基类提取逻辑
+            data = self._extract_js_result(res)
             
-        await asyncio.sleep(3)
-        
-        is_top_10 = (category_name == "Top 10 in the US")
-        
-        if is_top_10:
-            logger.info("  🎯 启用 Top 10 专属采集策略")
-            # 策略 1: 寻找标有 rank 的图片 (这是 US IP 下特有的 Top 10 视图特征)
-            try:
-                await page.wait_for_selector("img[data-testid='rank']", timeout=15000)
-                logger.info("  ✅ 找到 Top 10 的专属 rank 图标结构")
-                results = await page.evaluate("""() => {
-                    const extracted = [];
-                    // 找到所有包含了 rank 等级的 img
-                    const rankImgs = document.querySelectorAll('img[data-testid="rank"]');
-                    rankImgs.forEach(img => {
-                        // 它的最近的 a 标签包裹着链接
-                        const link = img.closest('a[href*="/story/"]');
-                        if (link) {
-                            const match = link.href.match(/\\/story\\/(\\d+)/);
-                            if (match) {
-                                extracted.push(match[1]);
-                            }
-                        }
-                    });
-                    // 去重，保留前 10
-                    return Array.from(new Set(extracted)).slice(0, 10);
-                }""")
-                if results:
-                    return results
-            except Exception as e:
-                logger.warning(f"  ⚠️ Top 10 rank 图片策略失败: {e}，可能没有美国 IP 权限")
-                
-            return [] # Top10 专属页面拿不到就返回空
-            
-        # 滚动加载 Hot/New 分类，基于全局坐标去重和排序
-        # 以应对懒加载和 DOM 重用机制造成的单页元素不足
-        seen_ids = set()
-        all_items = []
-        
-        logger.info(f"  🔄 开始滚动并持续抽取")
-        for scroll_round in range(25):
-            current_batch = await page.evaluate("""() => {
-                const results = [];
-                
-                // 探测真正的榜单起点
-                let startY = 0;
-                const firstGridItem = document.querySelector('.HsS0N');
-                if (firstGridItem) {
-                    startY = firstGridItem.getBoundingClientRect().top + window.scrollY;
-                }
-                
-                // 阈值：容差50px，剔除头部轮播图
-                const thresholdY = startY > 100 ? startY - 50 : 0;
-                const elements = document.querySelectorAll('a[href*="/story/"]');
-                
-                elements.forEach(el => {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width === 0 || rect.height === 0) return;
-                    
-                    const y = rect.top + window.scrollY;
-                    if (y < thresholdY) return;
-                    
-                    const href = el.getAttribute('href');
-                    if (href) {
-                        const match = href.match(/\\/story\\/(\\d+)/);
-                        if (match) {
-                            results.push({
-                                id: match[1],
-                                y: y,
-                                x: rect.left + window.scrollX
-                            });
-                        }
-                    }
-                });
-                return results;
-            }""")
-            
-            for item in current_batch:
-                sid = item['id']
-                if sid not in seen_ids:
-                    seen_ids.add(sid)
-                    all_items.append(item)
-            
-            logger.info(f"  🔄 滚动第 {scroll_round + 1} 轮，当前累计去重 story 数: {len(seen_ids)}")
-            
-            if len(seen_ids) >= 200:
-                logger.info(f"  ✅ 已抓满至少 200 项故事")
-                break
-                
-            await page.evaluate("window.scrollBy(0, 1000)")
-            await asyncio.sleep(random.uniform(1.0, 2.0))
-            
-        logger.info(f"  ✅ 页面遍历完成，共抓取到 {len(all_items)} 个独立故事定位信息")
-        
-        # 全局按提取的绝对物理坐标排序，不受懒加载出库影响
-        all_items.sort(key=lambda item: (item['y'], item['x']))
-        
-        final_ids = []
-        final_seen = set()
-        for item in all_items:
-            sid = item['id']
-            if sid not in final_seen:
-                final_seen.add(sid)
-                final_ids.append(sid)
-                if len(final_ids) >= 200:
-                    break
-        
-        return final_ids
+            if isinstance(data, dict) and data.get("error") == "403_FORBIDDEN":
+                logger.error(f"  🚨 Wattpad 触发 403 屏蔽")
+                return []
 
-    async def fetch_details_batch(self, story_ids, genre_name, group_name):
-        """批量获取详情并执行策略化排序 (Hot 原样, New 按阅读数降序)"""
-        logger.info(f"  📥 正在获取 {len(story_ids)} 本书的详细元数据...")
-        
-        # 题材配置阈值
+            if isinstance(data, list): 
+                logger.info(f"  🔍 [{category_name}] 发现 {len(data)} 个候选 ID")
+                return data
+        except Exception as e:
+            logger.error(f"  ❌ 列表发现异常 ({category_name}): {e}")
+            
+        return []
+
+    async def _fetch_details_via_api(self, story_ids, genre_name, group_name):
+        """API 批量抓取"""
         threshold = WATTPAD_CONFIG.get("thresholds", {}).get(genre_name, 0)
         is_new = group_name == "new"
-        full_category_name = f"{genre_name} {group_name.capitalize()}" if group_name != "special" else genre_name
+        full_cat = f"{genre_name} {group_name.capitalize()}" if group_name != "special" else genre_name
         
-        # 设定核心过滤标准 (2024.1.1 之后 & 剔除印度标签)
-        FILTER_DATE = datetime(2024, 1, 1)
-        BLACK_TAGS = {'india', 'indian', 'wattpadindia', 'hindi'}
-        
-        # 1. 并发请求详情 (引入信号量控制并发，防止 429/403)
-        sem = asyncio.Semaphore(10)
-        results_map = {}
+        sem = asyncio.Semaphore(15)
         async with aiohttp.ClientSession() as session:
-            tasks = [self.fetch_single_story(session, s_id, sem) for s_id in story_ids]
-            results = await asyncio.gather(*tasks)
-            for res in results:
-                if res and str(res.get('id')):
-                    results_map[str(res.get('id'))] = res
-        
-        # 2. 按采集时的原始物理顺序重新组装
-        books = []
-        for s_id in story_ids:
-            data = results_map.get(str(s_id))
-            if not data:
-                continue
-                
-            try:
-                # --- 核心过滤逻辑 ---
-                # A. 时间过滤 (仅限 2024-01-01 之后)
-                create_date_str = data.get('createDate', '')
-                if create_date_str:
-                    try:
-                        # Wattpad 日期格式通常为 "2024-03-20T12:00:00Z"
-                        create_date = datetime.strptime(create_date_str[:10], "%Y-%m-%d")
-                        if create_date < FILTER_DATE:
-                            continue
-                    except:
-                        pass
-                
-                # B. 类别与标签过滤 (剔除印度标签)
-                tags = [t.lower() for t in data.get('tags', [])]
-                if any(bt in tags for bt in BLACK_TAGS):
-                    continue
-                
-                # C. 阅读量阈值过滤
-                reads = data.get('readCount', 0)
-                if is_new and reads < threshold:
-                    continue
+            tasks = [self._fetch_one_api(session, s_id, sem) for s_id in story_ids]
+            raw_data_list = await asyncio.gather(*tasks)
+            
+            books = []
+            for idx, data in enumerate(raw_data_list):
+                if not data: continue
+                try:
+                    c_date = datetime.strptime(data.get('createDate', '2000-01-01')[:10], "%Y-%m-%d")
+                    if c_date < self.filter_date: continue
+                    tags = [t.lower() for t in data.get('tags', [])]
+                    if any(bt in tags for bt in self.black_tags): continue
+                    reads = data.get('readCount', 0)
+                    if is_new and reads < threshold: continue
                     
-                book_data = {
-                    'platform': 'wattpad',
-                    'external_id': str(data.get('id', '')),
-                    'title': data.get('title', '').strip(),
-                    'author': data.get('user', {}).get('name', 'Unknown'),
-                    'book_url': data.get('url', f"https://www.wattpad.com/story/{data.get('id')}"),
-                    'cover_url': data.get('cover', ''),
-                    'reads': reads,
-                    'votes': data.get('voteCount', 0),
-                    'chapters': data.get('numParts', 0),
-                    'review_count': data.get('commentCount', 0),
-                    'rating': 0.0,
-                    'status': 'Completed' if data.get('completed') else 'Ongoing',
-                    'description': data.get('description', ''),
-                    'publication_date': data.get('createDate', ''),
-                    'original_tags': data.get('tags', []),
-                    'standard_tags': self.tag_matcher.match([data.get('title', '')] + data.get('tags', [])),
-                    'category': full_category_name,
-                    'rank_order': 0 # 临时占位，稍后如果是 Hot 则直接赋值
-                }
-                books.append(book_data)
-            except Exception as e:
-                logger.warning(f"解析详情失败: {e}")
-
-        # 3. 策略化全量排序权重处理
-        if is_new:
-            # NEW 分类: 阅读数 (Reads) 降序
-            books.sort(key=lambda x: x['reads'], reverse=True)
-            logger.info(f"  🔥 NEW 榜单通过 Reads [降序] 对 {len(books)} 本书进行了强制重排")
-        else:
-            # HOT 榜单: 保持采集时的原样顺序 (即 story_ids 里的顺序)
-            # 由于上面循环已经是按 story_ids 顺序 append 的，此处仅需标记 rank 即可
-            logger.info(f"  🚀 HOT 榜单已成功复刻官网原始热度次序")
-
-        # 4. 最终分发 rank_order 编码
-        for i, b in enumerate(books):
-            b['rank_order'] = i + 1
+                    books.append({
+                        'platform': self.platform, 'external_id': str(data.get('id')),
+                        'title': data.get('title', '').strip(), 'author': data.get('user', {}).get('name', 'Unknown'),
+                        'book_url': f"https://www.wattpad.com/story/{data.get('id')}",
+                        'cover_url': data.get('cover', ''), 'reads': reads,
+                        'votes': data.get('voteCount', 0), 'chapters': data.get('numParts', 0),
+                        'review_count': data.get('commentCount', 0), 'status': 'Completed' if data.get('completed') else 'Ongoing',
+                        'description': data.get('description', ''), 'publication_date': data.get('createDate', ''),
+                        'original_tags': data.get('tags', []), 'category': full_cat, 'rank_order': idx + 1
+                    })
+                except: continue
                 
-        return books
+            if is_new:
+                books.sort(key=lambda x: x['reads'], reverse=True)
+                for i, b in enumerate(books): b['rank_order'] = i + 1
+            return books
 
-                
-        return books
-
-    async def fetch_single_story(self, session, story_id):
-        """获取单本书的详情数据 (V3 API)"""
-        url = self.api_url_template.format(id=story_id)
-        # 增加随机微小延迟，降低 API 压力频率
-        await asyncio.sleep(random.uniform(0.1, 0.3))
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
-        }
-        try:
-            async with session.get(url, headers=headers, timeout=10) as resp:
-                if resp.status == 200:
-                    return await resp.json()
-                return None
-        except:
+    async def _fetch_one_api(self, session, story_id, sem):
+        async with sem:
+            url = self.api_url_template.format(id=story_id)
+            try:
+                # 增加随机 User-Agent
+                headers = {'User-Agent': random.choice(StealthUtils.REAL_USER_AGENTS)}  # 真实 UA 轮换
+                async with session.get(url, headers=headers, timeout=10) as resp:
+                    if resp.status == 200: return await resp.json()
+                    elif resp.status == 403: logger.warning(f"  🚨 API 403: {story_id}")
+            except: pass
             return None
 
 if __name__ == "__main__":
-    crawler = WattpadCrawler(headless=True)
-    asyncio.run(crawler.start())
+    crawler = WattpadCrawler()
+    asyncio.run(crawler.run())
