@@ -1,28 +1,33 @@
 """
-Amazon 爬虫 - 基于 ASIN 的高效抓取策略
-从官方 "See More" 专题页 URL 中提取 ASIN 列表，直接批量访问详情页
-无需解析动态列表页，无需 MIN_REVIEWS 过滤
+Amazon 爬虫 - Ghost 极限规避版 (Crawl4AI v0.8.6)
+核心特性：
+1. Magic Mode: 开启 v0.8.6 的高级反爬对抗。
+2. Managed Browser: 使用系统托管浏览器，深度模拟真实指纹。
+3. Shadow DOM: 扁平化处理，确保提取到隐蔽的书籍元数据。
+4. DOM Extraction: 通过 JS 注入精准获取 data-old-hires 原图。
 """
 
 import asyncio
 import logging
 import sys
 import os
-from typing import List
-from urllib.parse import urlparse, parse_qs
-
-# 将项目根目录添加到路径，以便直接运行
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from playwright.async_api import async_playwright
 import re
+import json
 import random
+from typing import List, Dict
+from urllib.parse import urlparse, parse_qs
+from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode
+
+# 将项目根目录添加到路径
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
+
 from crawler.utils.db import Database
 from crawler.utils.tag_matcher import TagMatcher
-from crawler.utils.stealth_utils import StealthUtils, CookieManager
-from crawler.utils.amazon_solver import AmazonSolver
-
-from crawler.config import AMAZON_CONFIG
+from crawler.utils.stealth_utils import StealthUtils
+from crawler.config import AMAZON_CONFIG, BROWSER_CONFIG, CRAWLER_CONFIG
+from crawler.platforms.base import BaseCrawler
 
 # 配置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -30,376 +35,339 @@ logger = logging.getLogger(__name__)
 
 # 获取配置项
 CATEGORIES = AMAZON_CONFIG["categories"]
+MAX_CONCURRENT = 1  
+MAX_RETRIES = AMAZON_CONFIG.get("captcha_retries", 5)  # 优先使用专用的 captcha_retries配置
 
-# 并发控制
-MAX_CONCURRENT_DETAILS = 1  # 保持单并发以防火
-MAX_RETRIES = AMAZON_CONFIG.get("captcha_retries", 3)
-RETRY_DELAY = 5            # 重试间隔（秒）
+# JS 提取脚本 (增加人类行为模拟)
+AMAZON_EXTRACT_JS = """
+return (async () => {
+    // 模拟平滑滚动
+    for(let i=0; i<3; i++) {
+        window.scrollBy(0, Math.floor(Math.random() * 500) + 200);
+        await new Promise(r => setTimeout(r, Math.random() * 500 + 300));
+    }
+    
+    const getElText = (sel) => {
+        const el = document.querySelector(sel);
+        return el ? el.innerText.trim() : null;
+    };
 
-# 截图保存目录
-SCREENSHOT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "debug_screenshots")
-os.makedirs(SCREENSHOT_DIR, exist_ok=True)
+    let img = document.querySelector('#ebooks-img-canvas') ||
+              document.querySelector('#landingImage') || 
+              document.querySelector('#main-image') || 
+              document.querySelector('img[data-old-hires]') ||
+              document.querySelector('img.a-dynamic-image');
+    
+    return {
+        title: getElText('#productTitle') || getElText('#ebooksProductTitle') || document.title,
+        author: getElText('.author:not(.secondary) a') || getElText('#bylineInfo'),
+        src: img ? img.src : null,
+        old_hires: img ? img.getAttribute('data-old-hires') : null,
+        dynamic: img ? img.getAttribute('data-a-dynamic-image') : null
+    };
+})()
+"""
 
+COOKIE_FILE = os.path.join(os.path.dirname(os.path.dirname(__file__)), ".cookies", "amazon_cookies.json")
 
-def extract_asins_from_url(url: str) -> List[str]:
-    """从 Amazon "See More" URL 中提取 ASIN 列表"""
+def _load_amazon_cookies() -> list:
+    """加载本地持久化的 Amazon Cookies，只保留 amazon.com 域名下的 Cookie"""
     try:
-        params = parse_qs(urlparse(url).query)
-        asin_str = params.get("asins", [""])[0]
-        asins = [a.strip() for a in asin_str.split(",") if a.strip()]
-        return asins
+        if not os.path.exists(COOKIE_FILE):
+            logger.warning(f"⚠️ Amazon Cookie 文件不存在: {COOKIE_FILE}")
+            return []
+        with open(COOKIE_FILE, "r", encoding="utf-8") as f:
+            all_cookies = json.load(f)
+        # 只注入 amazon.com 相关域名的 Cookie，过滤掉广告追踪 Cookie
+        amazon_cookies = [
+            c for c in all_cookies
+            if "amazon.com" in c.get("domain", "")
+        ]
+        logger.info(f"  🍪 已加载 {len(amazon_cookies)} 条 Amazon Session Cookies")
+        return amazon_cookies
     except Exception as e:
-        logger.error(f"提取 ASIN 失败: {e}")
+        logger.error(f"  ❌ 加载 Amazon Cookie 失败: {e}")
         return []
 
-
-def asin_to_detail_url(asin: str) -> str:
-    """将 ASIN 转换为 Amazon 详情页 URL"""
-    return f"https://www.amazon.com/dp/{asin}"
-
-
-class AmazonCrawler:
-    """Amazon 爬虫 - ASIN 直接详情页策略"""
+class AmazonCrawler(BaseCrawler):
+    """Amazon 爬虫 - Ghost 模式版 (继承自 BaseCrawler)"""
+    platform = "amazon"
 
     def __init__(self):
-        self.browser = None
-        self.context = None
-        self.cookie_manager = CookieManager()
+        super().__init__()
         self.processed_asins = set()
+        self.batch_size = CRAWLER_CONFIG.get("batch_size", 20)
+        self.failure_threshold = 10   
+        self.session_reboot_limit = CRAWLER_CONFIG.get("session_reboot_limit", 25)
+        # 在浏览器级别注入 Amazon Session Cookies (覆盖基类默认配置)
+        self.browser_config = self._get_amazon_browser_config()
 
-    async def start(self):
-        """启动爬虫流程"""
-        logger.info("🚀 Amazon 爬虫启动中 (ASIN策略)...")
-        async with async_playwright() as p:
-            logger.info("正在启动隐身浏览器...")
+    def _get_amazon_browser_config(self) -> BrowserConfig:
+        """构建携带 Amazon Session Cookie 的专用浏览器配置"""
+        amazon_cookies = _load_amazon_cookies()
+        # 🛡️ 防御：固定本 Session 的 UA，避免请求间切换
+        ua = random.choice(StealthUtils.REAL_USER_AGENTS)
+        return BrowserConfig(
+            browser_type="chromium",
+            headless=BROWSER_CONFIG.get("headless", True),
+            use_managed_browser=True,
+            enable_stealth=True,
+            java_script_enabled=True,
+            user_agent=ua,
+            proxy=BROWSER_CONFIG.get("proxy_url") if BROWSER_CONFIG.get("proxy_url") else None,
+            extra_args=[
+                "--disable-blink-features=AutomationControlled",
+                "--disable-web-security",
+                "--lang=en-US,en;q=0.9",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-dev-shm-usage",
+                "--disable-infobars"
+            ],
+            cookies=amazon_cookies if amazon_cookies else None,  # 启用 Cookie 注入模拟真实 Session
+            headers=None  # 让 Magic Mode 自动决定最优 Headers
+        )
 
-            self.browser, self.context = await StealthUtils.setup_stealth_context(
-                p,
-                headless=True,
-                use_real_chrome=False
-            )
-
-            await self.cookie_manager.load_cookies(self.context, "amazon")
-
-            # 初始化标签匹配器
-            try:
-                if TagMatcher.load_rules():
-                    logger.info("✅ 标签匹配规则加载成功")
-                else:
-                    logger.warning("⚠️ 标签规则加载失败，将跳过标签匹配")
-            except Exception as e:
-                logger.error(f"❌ 加载标签规则时发生异常: {e}")
-
-            # === 第一步：汇总所有分类的 ASIN → 备录每个 ASIN 所属的全部分类 ===
-            logger.info("\n📊 汇总所有分类的 ASIN 列表...")
-            asin_categories = {}  # {asin: [cat1, cat2, ...]}
-
-            for section_name, genre_links in CATEGORIES.items():
-                for genre_name, url in genre_links.items():
-                    # 还原为原来的 "Genre Section" 格式以保持数据库一致性
-                    # 例如 "Romance popular"
-                    full_category_name = f"{genre_name} {section_name.capitalize()}"
-                    asins = extract_asins_from_url(url)
-                    if not asins:
-                        logger.warning(f"⚠️ 分类 {full_category_name} 未提取到 ASIN，跳过")
-                        continue
-                    
-                    for asin in asins:
-                        if asin not in asin_categories:
-                            asin_categories[asin] = []
-                        asin_categories[asin].append(full_category_name)
-                    
-                    logger.info(f"  - [{full_category_name}]: 提取到 {len(asins)} 个 ASIN")
-
-            total_unique = len(asin_categories)
-            multi_cat = sum(1 for cats in asin_categories.values() if len(cats) > 1)
-            logger.info(f"✅ 共 {total_unique} 个唯一 ASIN，其中 {multi_cat} 个跨多个分类")
-
-            # === 第二步：每个 ASIN 只抓一次详情页，category 存储所有分类(逗号分隔) ===
-            saved = await self.scrape_asins_concurrently(asin_categories)
-            logger.info(f"\n✅ 全部完成，共保存 {saved} 条记录")
-
-            # 保存 Cookies
-            if self.context:
-                await self.cookie_manager.save_cookies(self.context, "amazon")
-
-            if self.browser:
-                await self.browser.close()
-            logger.info("✅ Amazon 爬虫全部任务完成")
-            return saved
-
-    async def scrape_asins_concurrently(self, asin_categories: dict) -> int:
-        """并发抓取 ASIN 详情页，每个 ASIN 只抓一次，category 存储所有分类"""
-        sem = asyncio.Semaphore(MAX_CONCURRENT_DETAILS)
-        batch_data = []
-
-        async def scrape_one(asin: str, categories: List[str]):
-            async with sem:
-                book_url = asin_to_detail_url(asin)
-                category_str = ", ".join(categories)
-                
-                success = False
-                for attempt in range(MAX_RETRIES + 1):
-                    try:
-                        if attempt > 0:
-                            logger.info(f"  🔄 正在重试 {asin} (第 {attempt} 次)...")
-                            await StealthUtils.human_like_delay(3000, 6000)
-                        else:
-                            await StealthUtils.human_like_delay(1500, 3500)
-
-                        details = await self.scrape_book_details(asin, book_url)
-                        if not details.get("title"):
-                            # 404 或无效 ASIN，直接退出，不重试
-                            if details.get("_skip_retries"):
-                                logger.info(f"  🚫 跳过 {asin}: ASIN 无效（404）")
-                                return
-                            if attempt < MAX_RETRIES:
-                                continue
-                            logger.warning(f"  ⚠️ 跳过 {asin}: 始终未找到标题")
-                            return
-
-                        # 评论数过滤
-                        min_reviews = AMAZON_CONFIG.get("min_reviews", 100)
-                        review_count = details.get("review_count", 0)
-                        if review_count < min_reviews:
-                            logger.info(f"  ⏭️ 过滤 {asin}: 评论数({review_count}) < {min_reviews}")
-                            return
-
-                        full_data = {
-                            **details,
-                            "platform": "amazon",
-                            "book_url": book_url,
-                            "category": category_str,
-                        }
-                        full_data["standard_tags"] = TagMatcher.match(
-                            [full_data.get("title", ""), full_data.get("description", "")]
-                            + full_data.get("original_tags", [])
-                        )
-                        batch_data.append(full_data)
-                        cat_display = category_str if len(category_str) < 40 else category_str[:37] + "..."
-                        logger.info(f"  ✅ [{len(batch_data)}] {details.get('title', asin)[:50]} [{cat_display}]")
-
-                        # 每 5 本书保存一次
-                        if len(batch_data) >= 5:
-                            saved = Database.bulk_upsert_books(batch_data)
-                            logger.info(f"  💾 已自动保存 {saved} 本书到数据库")
-                            batch_data.clear()
-                        
-                        success = True
-                        break
-
-                    except Exception as e:
-                        logger.error(f"  ❌ 抓取详情失败 {asin} (尝试 {attempt+1}/{MAX_RETRIES+1}): {e}")
-                        if "closed" in str(e).lower():
-                            # 如果上下文关闭，尝试重新创建浏览器/上下文
-                            logger.warning("  🚨 检测到浏览器上下文关闭，稍后尝试恢复...")
-                            await asyncio.sleep(5)
-                        if attempt >= MAX_RETRIES:
-                            return
-
-        await asyncio.gather(*[scrape_one(asin, cats) for asin, cats in asin_categories.items()])
-
-        if batch_data:
-            saved = Database.bulk_upsert_books(batch_data)
-            return saved
-        return 0
-
-    async def scrape_book_details(self, asin: str, book_url: str) -> dict:
-        """抓取书籍详情页核心数据"""
-        details = {
-            "title": "",
-            "external_id": asin,
-            "author": "",
-            "description": "",
-            "original_tags": [],
-            "series": "",
-            "publication_date": "",
-            "publisher": "",
-            "rating": 0.0,
-            "review_count": 0,
-            "chapters": 0,
-            "cover_url": "",
-            "recommendations": [],
-        }
+    async def run(self) -> int:
+        """主流程入口"""
+        logger.info(f"🚀 {self.platform.capitalize()} 爬虫启动 [Ghost 基类模式]...")
         
-        if not self.context:
-            logger.error("      ❌ 浏览器上下文不存在，跳过当前爬取")
-            return details
+        asin_categories = self._aggregate_asins()
+        if not asin_categories:
+            logger.warning("⚠️ 未找到待抓取的 ASIN")
+            return 0
 
-        page = await self.context.new_page()
-        try:
-            await page.set_extra_http_headers({"Referer": "https://www.amazon.com/"})
-            logger.info(f"      🔍 访问: {book_url}")
-            await page.goto(book_url, wait_until="domcontentloaded", timeout=60000)
+        items = list(asin_categories.items())
+        random.shuffle(items)
+        
+        # 🛡️ 防御：严格从配置获取抓取限制
+        max_books = AMAZON_CONFIG.get("max_books", 50)
+        target_items = items[:max_books]
 
-            # === 404 快速跳过 (无效 ASIN，不重试) ===
-            page_title = await page.title()
-            page_url = page.url
-            if "page not found" in page_title.lower() or "/s?k=" in page_url:
-                logger.info(f"      🚫 ASIN {asin} 404 不存在，直接跳过")
-                details["_skip_retries"] = True
-                return details
+        # 使用基类的批量抓取引擎，强制锁定并发数=1
+        total_saved = await self.crawl_in_batches(target_items, self._scrape_one_item, concurrency=1)
+        return total_saved
 
-            # === 自动化 Bypass 集成 (包含验证码和 'Continue shopping' 挑战) ===
-            if await AmazonSolver.is_captcha_page(page):
-                success = await AmazonSolver.bypass_if_needed(page, max_retries=MAX_RETRIES)
-                if not success:
-                    # 保存诊断截图
-                    screenshot_path = os.path.join(SCREENSHOT_DIR, f"blocked_{asin}.png")
-                    await page.screenshot(path=screenshot_path)
-                    logger.warning(f"      ⚠️ 验证码/挑战绕过失败，截图已保存: {screenshot_path}")
+    def _aggregate_asins(self) -> Dict[str, Dict]:
+        asin_data = {}
+        for section_name, genre_links in CATEGORIES.items():
+            for genre_name, url in genre_links.items():
+                full_cat = f"{genre_name} {section_name.capitalize()}"
+                try:
+                    params = parse_qs(urlparse(url).query)
+                    asins = [a.strip() for a in params.get("asins", [""])[0].split(",") if a.strip()]
+                    for idx, asin in enumerate(asins):
+                        rank = idx + 1
+                        if asin not in asin_data:
+                            asin_data[asin] = {"categories": [], "rank_order": rank}
+                        
+                        asin_data[asin]["categories"].append(full_cat)
+                        asin_data[asin]["rank_order"] = min(asin_data[asin]["rank_order"], rank)
+                except: continue
+        return asin_data
+
+    async def _scrape_one_item(self, crawler, item):
+        asin, info = item
+        return await self._scrape_one_asin_with_retry(crawler, asin, info["categories"], info["rank_order"])
+
+
+    async def _scrape_one_asin_with_retry(self, crawler, asin, categories, rank_order=0):
+        url = f"https://www.amazon.com/dp/{asin}"
+        consecutive_empty = 0  # 连续拿到空内容的次数
+
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                run_cfg = CrawlerRunConfig(
+                    cache_mode=CacheMode.BYPASS,
+                    magic=True,
+                    flatten_shadow_dom=True,
+                    js_code=[AMAZON_EXTRACT_JS],
+                    wait_until="domcontentloaded",
+                    page_timeout=self.page_timeout
+                )
+
+                # 第 1 次正常延迟；后续只做短退避（等再久也拿不回空内容）
+                if attempt > 1:
+                    short_wait = random.randint(10, 20)
+                    logger.info(f"  ⏳ {asin} 触发重试 ({attempt}/{MAX_RETRIES})，等待 {short_wait}s...")
+                    await asyncio.sleep(short_wait)
+                else:
+                    delay_range = AMAZON_CONFIG.get("human_delay_range", [2, 5])
+                    await asyncio.sleep(random.uniform(delay_range[0], delay_range[1]))
+
+                result = await crawler.arun(url=url, config=run_cfg)
+
+                # 🛡️ 先拿 HTML，不管 success 与否，都进行 CAPTCHA 检测
+                raw_html = (result.html or "") if result else ""
+                html_lower = raw_html.lower()
+                page_title = ((result.metadata or {}).get("title") or "").lower() if result else ""
+
+                is_captcha = (
+                    "robot check" in html_lower or
+                    "captcha" in html_lower or
+                    "verify you are human" in html_lower or
+                    "api-services-support@amazon.com" in html_lower or
+                    "something went wrong" in page_title or
+                    "robot check" in page_title or
+                    "tosubmit" in html_lower  # Amazon 低版本验证码表单
+                )
+
+                if is_captcha:
+                    # 真正的 CAPTCHA：触发长冷却退避
+                    cooldown = AMAZON_CONFIG.get("cooldown_period", 60) * attempt + random.randint(20, 60)
+                    logger.warning(f"  🚨 {asin} 检测到 CAPTCHA，冷却 {cooldown}s... (Title: {page_title})")
+                    logger.info(f"  📄 HTML Snippet: {html_lower[:500].replace(chr(10), ' ')}")
+                    await asyncio.sleep(cooldown)
+                    continue
+
+                # result.success=False 且不是 CAPTCHA：空内容 / bot 拦截页
+                if not result or not result.success:
+                    consecutive_empty += 1
+                    logger.warning(
+                        f"  ⚠️ {asin} 返回空内容 (第 {attempt} 次, 连续空={consecutive_empty}). "
+                        f"Title='{page_title}' HTML_len={len(raw_html)}"
+                    )
+                    # 连续 3 次空：判定该 ASIN 被永久封堵，提前放弃
+                    if consecutive_empty >= 3:
+                        logger.error(f"  🚫 {asin} 连续 {consecutive_empty} 次空结果，跳过")
+                        return None
+                    continue
+
+                consecutive_empty = 0  # 拿到有效响应，重置计数器
+
+                # 随机长延迟，模拟真实阅读行为
+                await asyncio.sleep(random.uniform(5, 10))
+
+                js_res = self._extract_js_result(result)
+                if isinstance(js_res, list) and len(js_res) > 0:
+                    js_res = js_res[0]
+
+                details = self._parse_details(asin, result, ", ".join(categories), js_res)
+
+                if details and details.get("title"):
+                    if details.get("review_count", 0) < AMAZON_CONFIG.get("min_reviews", 100):
+                        return None
+                    details["rank_order"] = rank_order
                     return details
 
-            # 模拟一点人类滚动行为
-            if random.random() > 0.5:
-                await StealthUtils.smooth_scroll(page, scroll_times=1)
+            except Exception as e:
+                logger.error(f"  ❌ {asin} 运行时异常: {str(e)[:100]}")
 
-            await asyncio.sleep(2)
+        return None
 
-            # ── 书名 ──────────────────────────────────────────
-            title_el = await page.query_selector("#productTitle, #ebooksProductTitle, .kindle-title")
-            if title_el:
-                details["title"] = (await title_el.inner_text()).strip()
 
-            # ── 作者 ──────────────────────────────────────────
-            author_el = await page.query_selector(".author .a-link-normal, #bylineInfo .a-link-normal")
-            if author_el:
-                details["author"] = (await author_el.inner_text()).strip()
+    def _parse_details(self, asin: str, result, category_str: str, js_res: dict) -> dict:
+        md = result.markdown or ""
+        metadata = result.metadata or {}
+        
+        # 🛡️ 增强型标题提取：优先使用 JS 结果，次选 metadata，末选正则
+        raw_title = ""
+        if js_res and isinstance(js_res, dict):
+            raw_title = js_res.get("title") or ""
+        
+        if not raw_title:
+            raw_title = metadata.get("title") or ""
+            
+        title = self.cleanup_title(raw_title)
+        title = re.sub(r'^Amazon\.com:\s*', '', title)
+        title = re.sub(r'\s-\sKindle\sedition\sby.*$', '', title, flags=re.IGNORECASE)
+        
+        if not title or "Something went wrong" in title or "Robot Check" in title:
+            # 最后的兜底：从 MD 提取
+            title_match = re.search(r'#\s*(.*?)\n', md)
+            if title_match:
+                title = self.cleanup_title(title_match.group(1))
 
-            # ── 评分 ──────────────────────────────────────────
-            rating_el = await page.query_selector("#acrPopover .a-icon-alt, span.a-icon-alt")
-            if rating_el:
-                rating_text = (await rating_el.inner_text()).strip()
-                m = re.search(r"(\d+\.?\d*)", rating_text)
-                if m:
-                    details["rating"] = float(m.group(1))
+        if not title or "Something went wrong" in title or "Robot Check" in title:
+            return None
 
-            # ── 评论数 ────────────────────────────────────────
-            review_el = await page.query_selector("#acrCustomerReviewText, #acrCustomerReviewLink")
-            if review_el:
-                review_text = (await review_el.inner_text()).replace(",", "")
-                m = re.search(r"(\d+)", review_text)
-                if m:
-                    details["review_count"] = int(m.group(1))
+        cover_url = ""
+        if js_res and isinstance(js_res, dict):
+            cover_url = js_res.get("old_hires") or ""
+            if not cover_url and js_res.get("dynamic"):
+                try:
+                    dyn_data = json.loads(js_res["dynamic"])
+                    img_keys = sorted(dyn_data.keys(), key=len, reverse=True)
+                    cover_url = img_keys[0] if img_keys else ""
+                except: pass
+            if not cover_url: cover_url = js_res.get("src") or ""
+        
+        if not cover_url:
+            m = re.search(r'https://m\.media-amazon\.com/images/I/([^"\s\)]+)', md)
+            if m: cover_url = m.group(0)
+        
+        if cover_url:
+            cover_url = re.sub(r'\._.*_\.', '.', cover_url)
 
-            # ── 章节/页数 (Print Length) ─────────────────────
-            pages_el = await page.query_selector(
-                "#rpi-attribute-book_details-ebook_pages .rpi-attribute-value span, "
-                "#rpi-attribute-book_details-fiona_pages .rpi-attribute-value span"
-            )
-            if pages_el:
-                pages_text = (await pages_el.inner_text()).strip()
-                m = re.search(r"(\d+)", pages_text)
-                if m:
-                    details["chapters"] = int(m.group(1))
+        rating = 0.0
+        r_match = re.search(r'(\d+\.?\d*)\s+out of 5 stars', md)
+        if r_match: rating = float(r_match.group(1))
 
-            if not details.get("chapters"):
-                dt = await page.evaluate(
-                    "() => document.querySelector('#detailBullets_feature_div, #productDetailsTable')?.innerText || ''"
-                )
-                m = re.search(r"Print length\s*[:：]\s*(\d+)", dt)
-                if m:
-                    details["chapters"] = int(m.group(1))
+        review_count = 0
+        rev_match = re.search(r'([\d,]+)\s+(?:global\s+)?ratings', md)
+        if rev_match: review_count = int(rev_match.group(1).replace(",", ""))
 
-            # ── 系列信息 ──────────────────────────────────────
-            series_el = await page.query_selector(
-                "#rpi-attribute-book_details-series .rpi-attribute-value span, "
-                "#bookSeriesInternalLink, #seriesInternalLink"
-            )
-            if series_el:
-                details["series"] = (await series_el.inner_text()).strip()
+        author = ""
+        if js_res and isinstance(js_res, dict):
+            author = js_res.get("author") or ""
+            # 清洗作者信息 (例如 "by AuthorName (Author)")
+            author = re.sub(r'^by\s+', '', author, flags=re.IGNORECASE).strip()
+            author = author.split('(')[0].strip()
 
-            # ── 出版日期 ──────────────────────────────────────
-            pub_date_el = await page.query_selector(
-                "#rpi-attribute-book_details-publication_date .rpi-attribute-value span"
-            )
-            if pub_date_el:
-                details["publication_date"] = (await pub_date_el.inner_text()).strip()
+        if not author:
+            auth_match = re.search(r'Kindle edition by (.*?)\.', raw_title, re.IGNORECASE)
+            if auth_match: author = auth_match.group(1).strip()
+        
+        if not author:
+            a_match = re.search(r'by\s+([A-Z][A-Za-z.\s]{2,40})', md[:20000])
+            if a_match: author = a_match.group(1).strip()
 
-            if not details["publication_date"]:
-                dt = await page.evaluate(
-                    "() => document.querySelector('#detailBullets_feature_div, #productDetailsTable')?.innerText || ''"
-                )
-                # 支持多种格式: "March 19, 2026", "Mar 19, 2026", "19 Mar 2026", "2026-03-19"
-                patterns = [
-                    r"Publication date\s*[:：]\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})",
-                    r"Publication date\s*[:：]\s*(\d{1,2}\s+[A-Z][a-z]+\s+\d{4})",
-                    r"Publication date\s*[:：]\s*(\d{4}-\d{2}-\d{2})",
-                    r"Release date\s*[:：]\s*([A-Z][a-z]+\s+\d{1,2},\s+\d{4})"
-                ]
-                for pattern in patterns:
-                    m = re.search(pattern, dt, re.IGNORECASE)
-                    if m:
-                        details["publication_date"] = m.group(1).strip()
-                        break
+        # 提取 Description (增强版)
+        description = ""
+        desc_markers = ["Product description", "Book description", "Editorial Reviews"]
+        for marker in desc_markers:
+            idx = md.find(marker)
+            if idx != -1:
+                content = md[idx+len(marker):].strip()
+                # 截断后续无关章节
+                stop_markers = ["Product details", "About the author", "Customer reviews", "Editorial Reviews"]
+                first_stop = 3500
+                for sm in stop_markers:
+                    sm_idx = content.find(sm)
+                    if 0 < sm_idx < first_stop:
+                        first_stop = sm_idx
+                description = content[:first_stop].strip()
+                if len(description) > 100:
+                    break
 
-            # ── 出版商 ────────────────────────────────────────
-            pub_el = await page.query_selector(
-                "#rpi-attribute-book_details-publisher .rpi-attribute-value span"
-            )
-            if pub_el:
-                details["publisher"] = (await pub_el.inner_text()).strip()
+        # 提取 Original Tags (面包屑或分类排名)
+        original_tags = []
+        # 1. 尝试从面包屑提取
+        bc_match = re.search(r'Kindle Store\s*[›>]\s*Kindle eBooks\s*[›>]\s*(.*)', md)
+        if bc_match:
+            tags = [t.strip() for t in re.split(r'[›>]', bc_match.group(1)) if t.strip()]
+            original_tags.extend(tags)
+        
+        # 2. 尝试从 Best Sellers Rank 提取
+        rank_sections = re.findall(r'#\d+ in ([\w\s&,]+)\s*\(', md)
+        for rs in rank_sections:
+            if rs.strip() not in original_tags:
+                original_tags.append(rs.strip())
 
-            # ── 描述 ──────────────────────────────────────────
-            desc_el = await page.query_selector("#bookDescription_feature_div, #item_description")
-            if desc_el:
-                details["description"] = (await desc_el.inner_text()).strip()
+        # 使用 TagMatcher 生成标准标签
+        standard_tags = []
+        if description or original_tags:
+            standard_tags = TagMatcher.match([title, description] + original_tags)
 
-            # ── 封面图 ────────────────────────────────────────
-            cover_el = await page.query_selector(
-                "#imgBlkFront, #ebooksImgBlkFront, #main-image, #landingImage, #imgTagWrapperId img"
-            )
-            if cover_el:
-                cover_url = (
-                    await cover_el.get_attribute("data-old-hires")
-                    or await cover_el.get_attribute("data-a-dynamic-image")
-                    or await cover_el.get_attribute("src")
-                )
-                if cover_url and cover_url.startswith("{"):
-                    try:
-                        import json
-                        img_dict = json.loads(cover_url)
-                        cover_url = list(img_dict.keys())[-1]
-                    except Exception:
-                        pass
-                details["cover_url"] = cover_url or ""
-
-            if not details["title"]:
-                # 保存未找到标题的截图以便调试
-                screenshot_path = os.path.join(SCREENSHOT_DIR, f"notitle_{asin}.png")
-                await page.screenshot(path=screenshot_path, full_page=True)
-                logger.debug(f"      📸 [DEBUG] 未找到标题，已保存截图: {screenshot_path}")
-
-            if details["title"]:
-                logger.debug(
-                    f"      ✅ 书名: {details['title'][:40]} | "
-                    f"评分: {details['rating']} | 评论: {details['review_count']}"
-                )
-
-            # ── 连载状态 ──────────────────────────────────────
-            # Amazon Kindle 通过系列名称或页面文本中的关键字判断是否完结
-            series_str = details.get("series", "").lower()
-            page_text = await page.evaluate("() => document.body.innerText")
-            is_completed = (
-                "complete series" in series_str
-                or "complete novel" in series_str
-                or "complete series" in page_text.lower()
-                or "complete collection" in page_text.lower()
-                or "the complete" in page_text.lower()[:500]
-            )
-            details["status"] = "Completed" if is_completed else "Ongoing"
-            details["is_completed"] = is_completed
-
-        except Exception as e:
-            logger.error(f"      ❌ 详情页解析异常 {asin}: {e}")
-        finally:
-            try:
-                await page.close()
-            except:
-                pass
-        return details
-
+        return {
+            "platform": self.platform, "external_id": asin, "title": title, "author": author,
+            "book_url": f"https://www.amazon.com/dp/{asin}", "category": category_str, "description": description,
+            "rating": rating, "review_count": review_count, "cover_url": cover_url,
+            "status": "Completed", "chapters": 0,
+            "original_tags": list(set(original_tags)),
+            "standard_tags": standard_tags
+        }
 
 if __name__ == "__main__":
     crawler = AmazonCrawler()
-    asyncio.run(crawler.start())
+    asyncio.run(crawler.run())
