@@ -1,6 +1,6 @@
 #核心依赖：Playwright
 playwright==1.49.1
-crawl4ai==0.4.247
+crawl4ai>=0.8.6
 litellm==1.72.6.post2
 
 

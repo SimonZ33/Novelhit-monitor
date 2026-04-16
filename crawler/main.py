@@ -187,11 +187,6 @@ async def main():
         duration_sec = time.time() - start_time
         duration_str = f"{int(duration_sec // 60)}m {int(duration_sec % 60)}s"
         logger.info(f"🏁 {clean_name} 执行完毕，耗时: {duration_str}")
-        # 🛡️ 修复 B3：单平台运行也发送飞书通知，确保 GitHub Actions 单 Phase 也有告警
-        await send_summary_notification(
-            {clean_name: {"success": count > 0, "count": count}},
-            duration_str
-        )
     else:
         logger.error(f"⚠️ 未知命令: {arg}")
         print_usage()
