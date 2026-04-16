@@ -19,7 +19,8 @@ BROWSER_CONFIG = {
         "width": 1920,
         "height": 1080
     },
-    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36",
+    "proxy_url": os.getenv("CRAWLER_PROXY_URL", "")
 }
 
 # 爬虫行为配置
@@ -31,6 +32,7 @@ CRAWLER_CONFIG = {
     "scroll_times": 15,  # 增加次数以确保抓取 100 本
     "scroll_delay_min": int(os.getenv("CRAWLER_SCROLL_DELAY_MIN", 2000)),
     "scroll_delay_max": int(os.getenv("CRAWLER_SCROLL_DELAY_MAX", 4000)),
+    "session_reboot_limit": 25, # 浏览器会话重启周期
 }
 
 # ============================================
@@ -39,6 +41,8 @@ CRAWLER_CONFIG = {
 
 # Wattpad配置
 WATTPAD_CONFIG = {
+    "max_books": 500,          # 全局抓取上限
+    "max_per_cat": 200,        # 每个分类抓取上限
     # 榜单抓取地址
     "ranking_url": "https://www.wattpad.com/home",
     # 分类抓取规则 (层次化结构)
@@ -76,6 +80,9 @@ WATTPAD_CONFIG = {
 
 # Amazon配置
 AMAZON_CONFIG = {
+    "batch_size": 20,
+    "session_reboot_limit": 25,
+    "max_books": 1000,          # 全局抓取上限
     "min_reviews": 100,        # 最小评论数过滤
     "captcha_retries": 5,      # 验证码重试次数
     "cooldown_period": 60,     # 被封锁后的冷却时间（秒）
@@ -169,10 +176,12 @@ EPUB_CONFIG = {
 
 # Joyread 配置
 JOYREAD_CONFIG = {
+    "batch_size": 8,
+    "session_reboot_limit": 15,
     # 并发抓取详情页的数量
     "concurrency": int(os.getenv("JOYREAD_CONCURRENCY", 3)),
-    # 每个分类抓取的最大书籍数
-    "max_books": 100,
+    # 每个分类抓取的最大书籍数 (9个分类 * 100本 = 900)
+    "max_books": 900,
     # 分类抓取规则清单
     "categories": {
         "Werewolf":       "https://www.joyread.com/genre?category=Werewolf",
@@ -189,6 +198,8 @@ JOYREAD_CONFIG = {
 
 # GoodNovel 配置
 GOODNOVEL_CONFIG = {
+    "batch_size": 10,
+    "session_reboot_limit": 25,
     # 并发抓取详情页的数量
     "concurrency": int(os.getenv("GOODNOVEL_CONCURRENCY", 3)),
     # 每个分类抓取的最大页数
@@ -236,6 +247,8 @@ GOODNOVEL_CONFIG = {
 
 # Galatea 配置
 GALATEA_CONFIG = {
+    "batch_size": 5,
+    "session_reboot_limit": 15,
     # 并发抓取详情页的数量
     "concurrency": int(os.getenv("GALATEA_CONCURRENCY", 4)),
     # 分类抓取规则 (分类名: 官方分类URL)
@@ -266,8 +279,10 @@ GALATEA_CONFIG = {
 
 # Dreame 配置
 DREAME_CONFIG = {
+    "batch_size": 8,
+    "session_reboot_limit": 20,
     # 并发抓取详情页的数量
-    "concurrency": int(os.getenv("DREAME_CONCURRENCY", 3)),
+    "concurrency": int(os.getenv("DREAME_CONCURRENCY", 2)),
     # 每个分类/榜单抓取的最大页数 (用户要求10页)
     "max_pages": 10,
     
@@ -298,6 +313,8 @@ DREAME_CONFIG = {
 
 # Moboreader 配置
 MOBOREADER_CONFIG = {
+    "batch_size": 8,
+    "session_reboot_limit": 20,
     "concurrency": int(os.getenv("MOBOREADER_CONCURRENCY", 3)),
     "max_books": 100,
     "ranking_top": 50,

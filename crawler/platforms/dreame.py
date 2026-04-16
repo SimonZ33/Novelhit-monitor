@@ -1,6 +1,6 @@
 """
 Dreame 爬虫 - 基于 Playwright 和 __NEXT_DATA__ 解析
-支持 Genres 和 Rankings 分类，抓取深度 10 页
+支持 Genres 和 Rankings 分类
 """
 
 import asyncio
@@ -9,396 +9,255 @@ import sys
 import os
 import re
 import json
+import random
 from datetime import datetime
 
-# 添加项目根目录到路径
-sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig, CacheMode
 
-from playwright.async_api import async_playwright
+# 将项目根目录添加到路径
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if PROJECT_ROOT not in sys.path:
+    sys.path.append(PROJECT_ROOT)
+
 from crawler.utils.db import Database
 from crawler.utils.tag_matcher import TagMatcher
-from crawler.utils.stealth_utils import StealthUtils
 from crawler.config import DREAME_CONFIG
+from crawler.platforms.base import BaseCrawler
 
 # 配置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
-class DreameCrawler:
-    """Dreame 自动化爬虫类"""
+# 配置
+CATEGORIES = DREAME_CONFIG["categories"]
+MAX_PAGES = DREAME_CONFIG["max_pages"]
+
+class DreameCrawler(BaseCrawler):
+    """Dreame 现代化爬虫 - 继承自 BaseCrawler"""
+    platform = "dreame"
     
     def __init__(self, headless=True):
-        self.browser = None
-        self.context = None
-        self.headless = headless
+        super().__init__()
+        self.pending_details = []
         self.processed_urls = set()
-        self.tag_matcher = TagMatcher()
+        # 🛡️ 防御：优先从平台配置获取
+        self.batch_size = DREAME_CONFIG.get("batch_size", self.batch_size)
+        self.session_reboot_limit = DREAME_CONFIG.get("session_reboot_limit", self.session_reboot_limit)
 
-    async def start(self):
-        """开始采集任务 (全量)"""
-        logger.info("🚀 Dreame 爬虫启动中 (全量)...")
-        return await self._run_task(run_genres=True, run_rankings=True)
-
-    async def run_rankings(self):
-        """仅运行排行榜同步"""
-        logger.info("🏆 启动 Dreame 排行榜专项同步...")
-        await self._run_task(run_genres=False, run_rankings=True)
-
-    async def _run_task(self, run_genres=True, run_rankings=True):
+    async def run(self, run_genres=True, run_rankings=True) -> int:
         """核心运行逻辑"""
-        # 加载标签规则
-        self.tag_matcher.load_rules()
-        total_count = 0
+        logger.info(f"🚀 {self.platform.capitalize()} 爬虫启动 [Requests-SSR 模式]...")
+        TagMatcher.load_rules()
+        total_captured = 0
         
-        async with async_playwright() as p:
-            # 浏览器初始化
-            try:
-                self.browser, self.context = await StealthUtils.setup_stealth_context(p, headless=self.headless)
-                logger.info("✅ 浏览器上下文初始化成功")
-            except Exception as e:
-                logger.error(f"❌ 浏览器初始化失败: {e}")
-                return
+        # 1. 列表探索 (Requests 模式)
+        # 第一阶段：探索 Genres
+        if run_genres:
+            for name, url in CATEGORIES.get("genres", {}).items():
+                logger.info(f"📚 处理分类: {name}")
+                await self._scrape_category_list_requests(name, url, is_ranking=False)
+                await asyncio.sleep(random.uniform(1, 2))
+
+        # 第二阶段：探索 Rankings
+        if run_rankings:
+            for name, url in CATEGORIES.get("rankings", {}).items():
+                logger.info(f"🏆 处理榜单: {name}")
+                await self._scrape_category_list_requests(name, url, is_ranking=True)
+                await asyncio.sleep(random.uniform(1, 2))
+                    
+        # 第二阶段：详情页深度补全
+        if self.pending_details:
+            logger.info(f"🔄 准备异步补全 {len(self.pending_details)} 本书籍的详情细节...")
+            # 🚀 优化：详情页解析使用 requests 模式，无需启动浏览器
+            total_captured = await self.crawl_in_batches(self.pending_details, self._scrape_one_detail, use_browser=False)
             
-            # 1. 处理 Genres
-            if run_genres:
-                genres = DREAME_CONFIG["categories"].get("genres", {})
-                for name, url in genres.items():
-                    logger.info(f"📚 处理分类: {name}")
-                    total_count += await self.scrape_category(name, url, is_ranking=False, prefix="Genres")
-                    await StealthUtils.human_like_delay(3000, 6000)
+        logger.info(f"✅ {self.platform.capitalize()} 任务完成，成功同步 {total_captured} 本书籍")
+        return total_captured
 
-            # 2. 处理 Rankings
-            if run_rankings:
-                rankings = DREAME_CONFIG["categories"].get("rankings", {})
-                for name, url in rankings.items():
-                    logger.info(f"🏆 处理榜单: {name}")
-                    total_count += await self.scrape_category(name, url, is_ranking=True, prefix="Rankings")
-                    await StealthUtils.human_like_delay(3000, 6000)
-
-            if self.browser: await self.browser.close()
-            logger.info(f"✅ Dreame 任务处理完成，共处理 {total_count} 本书籍")
-            return total_count
-
-    async def scrape_category(self, category_name, url, is_ranking=False, prefix=""):
-        """爬取单个分类/榜单"""
-        full_category = f"{prefix}-{category_name}" if prefix else category_name
-        logger.info(f"📚 处理分类: {full_category}")
-        page = await self.context.new_page()
-        # 如果是榜单，抓取前 3 页以获取前 30 本
-        max_pages = 3 if is_ranking else DREAME_CONFIG["max_pages"]
-        total_books = 0
-        rank_cursor = 1
+    async def _scrape_category_list_requests(self, category_name, base_url, is_ranking=False):
+        """列表页探索 - Requests 模式"""
+        import requests
+        from crawler.config import BROWSER_CONFIG
         
-        try:
-            for current_page in range(1, max_pages + 1):
-                # 构造分页 URL，确保不产生 ?page=2?page=3
-                base_url = url.split('?')[0]
-                current_url = f"{base_url}?page={current_page}" if current_page > 1 else base_url
+        max_p = MAX_PAGES
+        prefix = "Rankings" if is_ranking else "Genres"
+        full_cat = f"{prefix}-{category_name}"
+        category_captured = 0
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': 'https://www.dreame.com/'
+        }
+        proxy_url = BROWSER_CONFIG.get("proxy_url")
+        proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+
+        for page in range(1, max_p + 1):
+            url = f"{base_url}?page={page}" if page > 1 else base_url
+            logger.info(f"  🔗 [列表第 {page} 页]: {url}")
+            
+            try:
+                await asyncio.sleep(random.uniform(0.5, 1.5))
+                response = requests.get(url, headers=headers, proxies=proxies, timeout=20)
+                if response.status_code != 200:
+                    logger.warning(f"  ⚠️ [Page {page}] 请求失败: {response.status_code}")
+                    break
                 
-                logger.info(f"  🔗 正在访问 [第 {current_page} 页]: {current_url}")
-                
-                # 网络重试机制 (应对 net::ERR_NETWORK_CHANGED)
-                for retry in range(3):
+                # 解析 __NEXT_DATA__
+                match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', response.text)
+                books = []
+                if match:
                     try:
-                        await page.goto(current_url, wait_until="domcontentloaded", timeout=60000)
-                        break
+                        data = json.loads(match.group(1))
+                        def find_list(obj):
+                            nonlocal books
+                            if not obj or not isinstance(obj, (dict, list)) or books: return
+                            if isinstance(obj, list):
+                                if len(obj) >= 3 and (obj[0].get('bookId') or obj[0].get('id')) and (obj[0].get('author_name') or obj[0].get('name')):
+                                    books = obj
+                                    return
+                                for item in obj: find_list(item)
+                            elif isinstance(obj, dict):
+                                for v in obj.values(): find_list(v)
+                        
+                        # 兼容 python 的递归查找
+                        def find_list_py(obj):
+                            nonlocal books
+                            if books: return
+                            if isinstance(obj, list):
+                                # 🛡️ 改进：增加对书籍特征字段的校验，避免误捕获分类列表
+                                if len(obj) > 0 and isinstance(obj[0], dict):
+                                    first = obj[0]
+                                    has_id = first.get('bookId') or first.get('id')
+                                    has_book_marker = first.get('bookName') or first.get('book_name') or first.get('authorName') or first.get('author_name')
+                                    if has_id and has_book_marker:
+                                        books = obj
+                                        return
+                                for item in obj: find_list_py(item)
+                            elif isinstance(obj, dict):
+                                for v in obj.values(): find_list_py(v)
+                        
+                        find_list_py(data.get('props', {}).get('pageProps', {}))
                     except Exception as e:
-                        if retry == 2: raise e
-                        logger.warning(f"  ⚠️ 网络波动，正在进行第 {retry+1} 次重试...")
-                        await asyncio.sleep(2)
-
-                # 滚动页面以触发懒加载
-                if is_ranking:
-                    logger.info("  📜 正在滚动页面以触发内容加载...")
-                    await page.evaluate("""async () => {
-                        for (let i = 0; i < 4; i++) {
-                            window.scrollBy(0, window.innerHeight);
-                            await new Promise(resolve => setTimeout(resolve, 800));
-                        }
-                    }""")
+                        logger.error(f"  ❌ 解析 __NEXT_DATA__ 失败: {e}")
                 
-                await StealthUtils.human_like_delay(2000, 4000)
+                if not books:
+                    # 备选：正则匹配 /story/(\d+)
+                    story_ids = re.findall(r'/story/(\d+)', response.text)
+                    books = [{"id": sid} for sid in set(story_ids)]
                 
-                # 不同页面类型使用不同提取策略
-                if is_ranking:
-                    # 榜单页：优先从 DOM 提取以保证 1:1 排名还原
-                    page_data = await page.evaluate("""(args) => {
-                        const { currentPage, offset } = args;
-                        const results = [];
-                        const items = document.querySelectorAll('div[class*="RankItem_ranking-book-content"]');
-                        if (items.length === 0) return null; 
-                        
-                        items.forEach((el, index) => {
-                            const container = el.closest('div[class*="RankItem_ranking-list-item"]');
-                            const rankEl = container ? container.querySelector('div[class*="RankItem_ranking-book-num"] span') : null;
-                            const titleEl = el.querySelector('[class*="RankItem_book-name"]');
-                            const linkEl = el.querySelector('a[href^="/story/"]');
-                            const authorEl = el.querySelector('[class*="RankItem_book-author"]');
-                            
-                            // 提取统计数据 (Reads, Chapters, Rating, Review Count)
-                            const dataItems = Array.from(el.querySelectorAll('[class*="story_data-item"]'));
-                            let reads = 0, chapters = 0, rating = 0, review_count = 0;
-                            
-                            dataItems.forEach(item => {
-                                const text = item.innerText.toLowerCase();
-                                const valStr = item.querySelector('[class*="story_data-num"]')?.innerText || '0';
-                                const val = parseFloat(valStr.replace(/[kmb]/g, '').replace(/,/g, '')) * 
-                                            (valStr.toLowerCase().includes('k') ? 1000 : 
-                                             valStr.toLowerCase().includes('m') ? 1000000 : 1);
-                                
-                                if (text.includes('read') || text.includes('view')) reads = Math.floor(val);
-                                else if (text.includes('chap')) chapters = Math.floor(val);
-                                else if (text.includes('score') || text.includes('rate') || item.querySelector('.star')) rating = parseFloat(valStr);
-                                else if (text.includes('comment') || text.includes('review') || text.includes('follow')) review_count = Math.floor(val);
-                            });
-
-                            if (titleEl && linkEl) {
-                                results.push({
-                                    id: linkEl.href.match(/story\\/(\\d+)/)?.[1] || '',
-                                    url: linkEl.href,
-                                    title: titleEl.innerText.trim(),
-                                    author: authorEl ? authorEl.innerText.trim() : 'Unknown',
-                                    reads: reads,
-                                    chapters: chapters,
-                                    review_count: review_count,
-                                    rating: rating,
-                                    cover_url: (() => {
-                                        const img = el.querySelector('img');
-                                        if (!img) return '';
-                                        const src = img.getAttribute('src') || '';
-                                        const dataSrc = img.getAttribute('data-src') || img.getAttribute('srcset') || '';
-                                        if (src.toLowerCase().endsWith('.svg') || src.includes('placeholder')) {
-                                            return dataSrc || src;
-                                        }
-                                        return src || dataSrc;
-                                    })(),
-                                    rank_order: rankEl ? parseInt(rankEl.innerText) : (offset + index)
-                                });
-                            }
-                        });
-                        return results;
-                    }""", {"currentPage": current_page, "offset": rank_cursor})
-                else:
-                    # Genres 分类页：继续使用 __NEXT_DATA__
-                    page_data = await page.evaluate("""() => {
-                        try {
-                            const nextData = JSON.parse(document.getElementById('__NEXT_DATA__').innerHTML);
-                            const list = nextData.props.pageProps.genreData?.list || 
-                                         nextData.props.pageProps.rankingData?.list || 
-                                         nextData.props.pageProps.info?.list ||
-                                         nextData.props.pageProps.data?.list || [];
-                            return list.map(item => {
-                                const title = item.book_name || item.name || '';
-                                const slug = title.toLowerCase().replace(/[^a-z0-9]/g, '-');
-                                return {
-                                    id: item.id?.toString(),
-                                    url: `https://www.dreame.com/story/${item.id}-${slug}.html`,
-                                    title: title,
-                                    author: item.author_name || item.author || 'Unknown',
-                                    reads: item.read_num || item.readCount || 0,
-                                    cover_url: item.cover_url || item.cover || '',
-                                    chapters: item.chapter_num || item.chapters || 0,
-                                    rating: item.score || item.rating || 0,
-                                    review_count: item.follow_num || item.followCount || item.commentCount || item.comment_count || 0,
-                                    description: item.descr || item.description || '',
-                                    tags: (item.tag || item.tags || []).map(t => t.name || t),
-                                    publication_date: item.create_time || item.createdAt || '',
-                                    status: item.status,
-                                    word_count: item.word_num || item.wordCount || 0
-                                };
-                            });
-                        } catch (e) { return null; }
-                    }""")
-
-                # 榜单页回退机制：如果 DOM 提取失败，或者关键字段（如封面）漏抓了，则尝试 __NEXT_DATA__
-                if is_ranking and (page_data is None or any(not b.get('cover_url') or '.svg' in b.get('cover_url', '') for b in page_data)):
-                    logger.warning(f"  ⚠️ 第 {current_page} 页 DOM 提取失败，尝试 __NEXT_DATA__ 回退")
-                    page_data = await page.evaluate("""(args) => {
-                        const { currentPage, offset } = args;
-                        try {
-                            const nextData = JSON.parse(document.getElementById('__NEXT_DATA__').innerHTML);
-                            const list = nextData.props.pageProps.genreData?.list || 
-                                         nextData.props.pageProps.rankingData?.list || 
-                                         nextData.props.pageProps.info?.list ||
-                                         nextData.props.pageProps.data?.list || [];
-                            return list.map((item, index) => {
-                                const title = item.book_name || item.name || '';
-                                const slug = title.toLowerCase().replace(/[^a-z0-9]/g, '-');
-                                return {
-                                    id: item.id?.toString(),
-                                    url: `https://www.dreame.com/story/${item.id}-${slug}.html`,
-                                    title: title,
-                                    author: item.author_name || item.author || 'Unknown',
-                                    reads: item.read_num || item.readCount || 0,
-                                    cover_url: item.cover_url || item.cover || '',
-                                    chapters: item.chapter_num || item.chapters || 0,
-                                    rating: item.score || item.rating || 0,
-                                    review_count: item.follow_num || item.followCount || item.commentCount || item.comment_count || 0,
-                                    description: item.descr || item.description || '',
-                                    tags: (item.tag || item.tags || []).map(t => t.name || t),
-                                    publication_date: item.create_time || item.createdAt || '',
-                                    status: item.status,
-                                    rank_order: offset + index
-                                };
-                            });
-                        } catch (e) { return null; }
-                    }""", {"currentPage": current_page, "offset": rank_cursor})
-
-                if page_data is None:
-                    logger.error(f"  ❌ 第 {current_page} 页提取失败")
+                if not books:
+                    logger.warning(f"  ⚠️ [Page {page}] 未发现书籍列表数据")
                     break
-
-                if not page_data:
-                    logger.warning(f"  ⚠️ 第 {current_page} 页未找到任何书籍项")
-                    break
-                    
-                if is_ranking:
-                    # 获取当前已经爬取的数量，以便截断本页数据，确保总数不超过 30
-                    remaining = 30 - total_books
-                    if remaining <= 0:
-                        break
-                    page_data = page_data[:remaining]
-                    
-                    # 在第一页时清理该榜单的旧数据，避免掉出榜单的书籍出现排名重复
-                    if current_page == 1:
-                        loop = asyncio.get_running_loop()
-                        await loop.run_in_executor(None, Database.delete_platform_books, "dreame", full_category)
-
-                logger.info(f"  📊 抓取到 {len(page_data)} 本书籍。数据样例: {page_data[0].get('title')} (Rank: {page_data[0].get('rank_order', 0)})")
-
-                # 详情采集或入库
-                concurrency = DREAME_CONFIG["concurrency"]
-                for i in range(0, len(page_data), concurrency):
-                    batch_items = page_data[i : i + concurrency]
-                    tasks = []
-                    for idx, item in enumerate(batch_items):
-                        # 过滤以 'Best' 开头的小说 (合集或广告项)
-                        if item.get('title') and item.get('title').lower().startswith('best'):
-                            logger.info(f"  ⏭️ 跳过以 'Best' 开头的内容: {item.get('title')}")
-                            continue
-
-                        # 设置排名并递增
-                        item_rank = rank_cursor if is_ranking else 0
-                        rank_cursor += 1
-                        
-                        # 封面高清化
-                        if item.get('cover_url') and '@' in item['cover_url']:
-                            item['cover_url'] = item['cover_url'].split('@')[0]
-                            
-                        tasks.append(self.scrape_item(item, full_category, item_rank))
-                    
-                    results = await asyncio.gather(*tasks)
-                    valid_results = [r for r in results if r]
-                    if valid_results:
-                        id_map = Database.bulk_upsert_books(valid_results)
-                        total_books += len(id_map)
-                        
-                        # 如果是排行榜，同步到榜单表
-                        if is_ranking:
-                            ranking_records = []
-                            for r in valid_results:
-                                clean_url = r['book_url'].split('?')[0]
-                                bid = id_map.get(clean_url)
-                                if bid:
-                                    ranking_records.append({
-                                        "book_id": bid,
-                                        "platform": "dreame",
-                                        "category": full_category,
-                                        "rank_order": r.get("rank_order", 0)
-                                    })
-                            if ranking_records:
-                                Database.bulk_upsert_rankings(ranking_records)
                 
-                logger.info(f"  ✅ 第 {current_page} 页处理完成，累计入库: {total_books}")
-            return total_books
-        finally:
-            await page.close()
+                for idx, b in enumerate(books):
+                    b_id = str(b.get('bookId') or b.get('id') or '')
+                    if not b_id: continue
+                    b_url = f"https://www.dreame.com/story/{b_id}"
+                    
+                    if b_url not in self.processed_urls:
+                        b['url'] = b_url
+                        rank = (page - 1) * 20 + idx + 1 if is_ranking else 0
+                        self.pending_details.append((b, full_cat, rank))
+                        self.processed_urls.add(b_url)
+                        category_captured += 1
+                
+                logger.info(f"  📍 [Page {page}] 当前分类捕获: {category_captured} 本 | 总累积: {len(self.pending_details)} 本")
+                if len(books) < 10: break # 可能到底了
+                
+            except Exception as e:
+                logger.error(f"  ❌ [Page {page}] 请求异常: {e}")
+                break
 
-    async def scrape_item(self, item, category_name, rank_order=0):
-        """处理单本书籍，必要时进入详情页补全数据"""
-        book_url = item['url']
-        base_url = book_url.split('?')[0]
+    async def _scrape_one_detail(self, crawler, item):
+        """
+        详情页抓取 - 混合模式 (优先使用 requests + __NEXT_DATA__)
+        由于 Dreame 详情页是 SSR，且 Playwright/Chromium 极度消耗内存导致 OOM，
+        此处改用轻量级解析方案，仅在必要时使用浏览器。
+        """
+        import requests
+        raw_item, category_name, rank_order = item
+        book_url = raw_item.get('url')
+        if not book_url: return None
+
+        max_retries = 2
+        data = None
         
-        # 去重
-        if rank_order == 0 and base_url in self.processed_urls:
-            return None
-
-        # 检查列表数据是否足够完整 (Dreame 列表 JSON 通常很全，但简介有时会被截断，且 Follow 数可能在某些列表页缺失)
-        if not item.get('description') or len(item.get('description', '')) < 100 or not item.get('review_count'):
-            detail_data = await self.fetch_detail_data(book_url)
-            if detail_data:
-                item.update(detail_data)
-
-        if not item.get('title'):
-            return None
-
-        self.processed_urls.add(base_url)
-        standard_tags = self.tag_matcher.match([item['title'], item.get('description', '')] + (item.get('tags') or []))
-
-        return {
-            "platform": "dreame",
-            "external_id": item['id'],
-            "category": category_name,
-            "title": item['title'],
-            "author": item['author'] or 'Unknown',
-            "cover_url": item['cover_url'],
-            "book_url": base_url,
-            "reads": int(item.get('reads') or 0),
-            "chapters": int(item.get('chapters') or 0),
-            "rating": float(item.get('rating') or 0),
-            "review_count": int(item.get('review_count') or 0),
-            "word_count": int(item.get('wordCount') or item.get('word_count') or 0),
-            "publication_date": item.get('publication_date') or '',
-            "description": item.get('description') or '',
-            "original_tags": item.get('tags') or [],
-            "standard_tags": standard_tags,
-            "rank_order": rank_order,
-            "is_completed": item.get('status') == 1,
-            "status": "Completed" if item.get('status') == 1 else "Ongoing"
+        # 🛡️ 防御：使用 requests 模拟正常浏览器头
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            'Referer': 'https://www.dreame.com/'
         }
 
-    async def fetch_detail_data(self, book_url):
-        """进入详情页提取完整 JSON 数据"""
-        page = await self.context.new_page()
-        try:
-            # 网络重试机制
-            for retry in range(3):
-                try:
-                    await page.goto(book_url, wait_until="domcontentloaded", timeout=45000)
-                    break
-                except Exception as e:
-                    if retry == 2: return None
-                    logger.warning(f"  ⚠️ 详情页网络波动，正在重试 ({retry+1}/3)...")
-                    await asyncio.sleep(2)
-                    
-            return await page.evaluate("""() => {
-                try {
-                    const nextData = JSON.parse(document.getElementById('__NEXT_DATA__').innerHTML);
-                    const novel = nextData.props.pageProps.novelInfo.novel;
-                    return {
-                        description: novel.descr || novel.description || '',
-                        tags: (novel.tag || []).map(t => t.name || t),
-                        status: novel.status,
-                        wordCount: novel.wordCount || novel.word_num || 0,
-                        chapters: novel.chapterNum || novel.chapters || novel.chapter_num || 0,
-                        reads: novel.readCount || novel.read_num || 0,
-                        review_count: novel.follow_num || novel.followCount || novel.collect_num || novel.comment_num || novel.commentCount || 0,
-                        rating: novel.score || novel.rating || 0
-                    };
-                } catch (e) { return null; }
-            }""")
-        except Exception as e:
-            logger.error(f"❌ Error in fetch_detail_data ({book_url}): {e}")
-            return None
-        finally: await page.close()
+        for attempt in range(max_retries):
+            try:
+                # 随机延迟，避免被封
+                await asyncio.sleep(random.uniform(1.0, 2.5))
+                
+                # 使用 requests 抓取 (如果项目有统一的 proxy，建议从 config 获取)
+                from crawler.config import BROWSER_CONFIG
+                proxy_url = BROWSER_CONFIG.get("proxy_url")
+                proxies = {"http": proxy_url, "https": proxy_url} if proxy_url else None
+                
+                response = requests.get(book_url, headers=headers, proxies=proxies, timeout=15)
+                if response.status_code != 200:
+                    logger.warning(f"  ⚠️ [Attempt {attempt+1}] 详情页请求失败: {response.status_code} | URL: {book_url}")
+                    continue
+                
+                # 正则解析 __NEXT_DATA__
+                match = re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', response.text)
+                if not match:
+                    logger.warning(f"  ⚠️ [Attempt {attempt+1}] 未在源码中发现 __NEXT_DATA__ | URL: {book_url}")
+                    continue
+                
+                full_json = json.loads(match.group(1))
+                novel = full_json.get('props', {}).get('pageProps', {}).get('novelInfo', {}).get('novel')
+                
+                if not novel:
+                    logger.warning(f"  ⚠️ [Attempt {attempt+1}] novelInfo.novel 节点缺失 | URL: {book_url}")
+                    continue
+                
+                # 数据清洗与映射
+                data = {
+                    "id": str(novel.get('id') or novel.get('bookId') or ''),
+                    "title": novel.get('name') or novel.get('book_name') or novel.get('novelName') or novel.get('title') or '',
+                    "author": novel.get('author_name') or novel.get('authorName') or novel.get('pseudonym') or 'Unknown',
+                    "cover": novel.get('cover_url') or novel.get('cover') or '',
+                    "description": novel.get('descr') or novel.get('description') or '',
+                    "tags": (novel.get('tag') or []),
+                    "status": novel.get('status'),
+                    "reads": novel.get('read_num') or novel.get('readCount') or novel.get('total_click') or 0,
+                    "chapters": novel.get('chapter_num') or novel.get('chapterNum') or 0,
+                    "review_count": novel.get('follow_num') or novel.get('followCount') or novel.get('commentCount') or 0,
+                    "rating": novel.get('score') or novel.get('c_rating') or 0
+                }
+                
+                # 特殊处理 tags (可能是对象列表)
+                if data['tags'] and isinstance(data['tags'][0], dict):
+                    data['tags'] = [t.get('name') or t.get('tag_name') or str(t) for t in data['tags']]
+                
+                if data['title']:
+                    break # 成功抓取，退出重试
+                
+            except Exception as e:
+                logger.error(f"  ❌ [Attempt {attempt+1}] 详情页解析异常: {e} | URL: {book_url}")
+                if attempt == max_retries - 1: return None
 
+        if not data or not data.get('title'): return None
 
+        return {
+            "platform": self.platform, "external_id": data['id'], "category": category_name,
+            "title": data['title'], "author": data['author'],
+            "cover_url": data['cover'], "book_url": book_url.split('?')[0],
+            "reads": int(data.get('reads') or 0), "chapters": int(data.get('chapters') or 0),
+            "rating": float(data.get('rating') or 0), "review_count": int(data.get('review_count') or 0),
+            "description": data.get('description', ''), "original_tags": data.get('tags', []),
+            "status": "Completed" if data.get('status') == 1 else "Ongoing",
+            "rank_order": rank_order
+        }
 
 if __name__ == "__main__":
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--headless", action="store_true", default=True)
-    args = parser.parse_args()
-    
-    crawler = DreameCrawler(headless=args.headless)
-    asyncio.run(crawler.start())
+    crawler = DreameCrawler()
+    asyncio.run(crawler.run())

@@ -60,6 +60,8 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
   // 判断是否显示排名徽章
   const categoryStr = String(novel.category || '').toLowerCase();
   const isRankingsCategory = categoryStr.includes('ranking') || 
+                            categoryStr.includes('novel-ranking') ||
+                            categoryStr.includes('genres-ranking') ||
                             categoryStr.includes('most read') || 
                             categoryStr.includes('most sold') || 
                             categoryStr.includes('most tipped') ||
@@ -180,7 +182,9 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
                   <polyline points="17 18 23 18 23 12"></polyline>
                 </svg>
               )}
-              <span>近7天 {(novel.trendRate * 100).toFixed(1)}%</span>
+              <span>
+                {Math.abs(novel.trendRate - 0.01) < 0.001 ? 'NEW' : `${t('common.last7Days', language)} ${novel.trendRate.toFixed(1)}%`}
+              </span>
             </div>
           ) : null}
         </div>
@@ -208,9 +212,11 @@ const NovelCard = React.memo(function NovelCard({ novel, index = 0 }) {
           <div className="stats-group primary">
             <div className="novel-stat stat-reads" title="Reads">
               <Icons.Reads /> {formatNumber(novel.reads)}
+              {novel.readsDiff > 0 && <span style={{ fontSize: '0.65rem', color: '#10b981', marginLeft: '2px', fontWeight: '700' }}>+{formatNumber(novel.readsDiff)}</span>}
             </div>
             <div className="novel-stat stat-comments" title="Reviews">
               <Icons.Comments /> {formatNumber(novel.reviews || novel.review_count)}
+              {novel.reviewsDiff > 0 && <span style={{ fontSize: '0.65rem', color: '#ef4444', marginLeft: '2px', fontWeight: '700' }}>+{formatNumber(novel.reviewsDiff)}</span>}
             </div>
           </div>
 

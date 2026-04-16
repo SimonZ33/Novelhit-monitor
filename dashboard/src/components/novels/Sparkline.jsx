@@ -5,45 +5,47 @@ import React from 'react';
 /**
  * 亚马逊星级权重计算公式 (Bayesian Smoothing & Review Weight)
  * Formula: log10(n+1) * [(n/(n+100)) * c + (100/(n+100)) * 4.2]
+ * 同步后端 lib/data.js 中的计算逻辑，确保趋势曲线与增长率匹配
  */
 export const calculateAmazonWeight = (stars, reviews) => {
     const n = parseFloat(reviews || 0);
-    const c = parseFloat(stars || 0);
+    // 关键修复：如果星级为 0 (抓取缺失)，使用基准值 4.2，避免权重暴跌导致曲线向下
+    const c = parseFloat(stars || 0) || 4.2;
     const a = 4.2; // 亚马逊平均基准星级
-    if (n === 0) return 0;
-    return (Math.log10(n + 1) * ((n / (n + 100)) * c + (100 / (n + 100)) * a)).toFixed(2);
+    // 注意：即便 n 为 0，也应返回平滑后的基准值，否则曲线会从 0 突跳
+    return (Math.log10(n + 1) * ((n / (n + 100)) * c + (100 / (n + 100)) * a));
 };
 
 /**
- * 趋势曲线 (智能颜色感知版: 涨红跌绿)
+ * 趋势曲线 (智能颜色感知版: 国际标准 涨绿跌红)
  */
 const Sparkline = ({ data = [], type, platform, width = 80, height = 30 }) => {
     const generatedId = React.useId();
     const fillGradId = `grad-${generatedId.replace(/:/g, '')}`;
     
-    // 1. 提取并准备数据
-    let rawValues = [];
-    if (platform === 'amazon') {
-        rawValues = data.map(d => parseFloat(calculateAmazonWeight(d.rating, d.reviews || d.review_count)));
-    } else {
-        rawValues = data.map(d => parseFloat(d.reads || 0));
-    }
-    const values = rawValues.map(v => isNaN(v) ? 0 : v);
+    // 1. 提取并准备数据 (现在后端已统一处理权重，直接取 reads/rating 即可，或者更通用的数值)
+    // 适配 TrendsBoard 传入的 history 对象结构
+    const values = data.map(d => {
+        let v;
+        if (platform === 'amazon') {
+            // 重要：Amazon 必须使用权重公式，否则单纯 Rating 走势可能与增长率（包含评论增长）相反
+            v = calculateAmazonWeight(d.rating, d.review_count || d.reviews);
+        } else {
+            v = d.reads || 0;
+        }
+        return isNaN(v) ? 0 : parseFloat(v);
+    });
 
-    // 2. 智能颜色倾向识别 (满足用户对“红涨绿跌”的要求)
+    // 2. 智能颜色倾向识别 (改为爆款监控逻辑：涨红跌绿)
     const getEffectiveColor = () => {
-        const riseColor = '#ef4444'; // 涨红
-        const fallColor = '#10b981'; // 跌绿
+        const riseColor = '#ef4444'; // 涨红 (Hot/Rising)
+        const fallColor = '#10b981'; // 跌绿 (Cooling/Stable)
         const neutralColor = '#94a3b8'; // 持平灰
 
-        // 情况 A: 外部明确传入了类型 (如 TrendsBoard)
         if (type === 'rise') return riseColor;
         if (type === 'fall') return fallColor;
-        if (type === 'stable') return neutralColor;
 
-        // 情况 B: 外部没传类型 (如 NovelHeader)，根据数据自动计算
-        if (!values || values.length < 2) return neutralColor;
-        
+        if (values.length < 2) return neutralColor;
         const first = values[0];
         const last = values[values.length - 1];
         if (last > first) return riseColor;

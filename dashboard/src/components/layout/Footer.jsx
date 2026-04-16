@@ -18,7 +18,6 @@ export default function Footer() {
       }}
     >
       <p>© 2026 {t('nav.brand', language)} - {t('footer.description', language)}</p>
-      <p style={{ marginTop: '6px', fontSize: '0.7rem' }}>{t('footer.version', language)}</p>
     </footer>
   )
 }

@@ -249,12 +249,18 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
                       if (isDeselect) {
                         categoryStr = filters.genre;
                       } else if (currentPlatform === 'moboreader') {
-                        categoryStr = filters.genre === 'Rankings'
-                          ? `Rankings-${type.id}-${filters.time || 'Daily'}`
-                          : type.id;
+                        if (filters.genre === 'Rankings') {
+                          // Rankings-Most Read-Daily 形式
+                          categoryStr = `Rankings-${type.id}-${filters.time || 'Daily'}`;
+                        } else {
+                          // Genres-Romance 形式（与 DB category 格式对齐）
+                          categoryStr = `Genres-${type.id}`;
+                        }
                       } else if (['epub', 'galatea', 'joyread'].includes(currentPlatform)) {
-                        // Direct ID for sub-categories on these platforms
-                        categoryStr = type.id;
+                        // 🛡️ 修复：Epub, Galatea, Joyread 现在也遵循 Genres-/Rankings- 前缀标准
+                        const isRanking = type.id.startsWith('Hottest') || type.id.includes('Rank');
+                        const prefix = isRanking ? 'Rankings-' : 'Genres-';
+                        categoryStr = `${prefix}${type.id}`;
                       } else {
                         const isHierarchicalDash = ['goodnovel', 'dreame'].includes(currentPlatform);
                         const separator = isHierarchicalDash ? '-' : ' ';

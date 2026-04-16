@@ -1,48 +1,77 @@
--- 小说书籍表 (更新版)
+-- 小说书籍表 (标准版)
 CREATE TABLE IF NOT EXISTS books (
     id SERIAL PRIMARY KEY,
     platform VARCHAR(50) NOT NULL,        -- 平台 (amazon, wattpad, etc.)
-    external_id VARCHAR(50),              -- 官方 ID (如 goodnovel bookId)
-    category VARCHAR(100),                -- 原网分类 (Breadcrumb/Genre)
+    external_id VARCHAR(50),              -- 官方 ID (如 goodnovel bookId, amazon ASIN)
+    category VARCHAR(100),                -- 分类或最后抓取时的榜单
     title VARCHAR(255) NOT NULL,          -- 书名
     author VARCHAR(255),                  -- 作者
     cover_url TEXT,                       -- 封面链接
     book_url TEXT NOT NULL,               -- 详情页链接 (唯一标识)
     reads BIGINT DEFAULT 0,               -- 阅读量
     chapters INTEGER DEFAULT 0,           -- 章节数
-    publication_date TEXT,                -- 出版时间 (字符串格式)
-    series TEXT,                          -- 系列
-    publisher TEXT,                       -- 出版商
     rating DECIMAL(3, 1),                 -- 评分
     review_count INTEGER DEFAULT 0,       -- 评论数
-    status VARCHAR(20) DEFAULT 'Unknown', -- 状态
+    status VARCHAR(20) DEFAULT 'Unknown', -- 状态 (Ongoing/Completed)
     
-    original_tags TEXT[],                 -- 原网Tag (爬虫抓取的原始标签)
-    standard_tags TEXT[],                 -- 标准Tag (匹配后的通用标签)
+    original_tags TEXT[],                 -- 原始标签
+    standard_tags TEXT[],                 -- 系统匹配的标准标签
     
     description TEXT,                     -- 简介
     votes BIGINT DEFAULT 0,               -- 获票数
     is_completed BOOLEAN DEFAULT false,   -- 是否完结
-    rank_order INTEGER DEFAULT 0,         -- 排名权重
-    recommendations JSONB DEFAULT '[]',    -- 推荐列表 (封面, 标题, 阅读数, 章节, 完结, 标签)
-    updated_at TIMESTAMP DEFAULT NOW(),   -- 最后抓取时间
+    rank_order INTEGER DEFAULT 0,         -- 全局权重/排序
+    word_count INTEGER DEFAULT 0,         -- 字数
+    
+    -- 性能优化与归一化逻辑 (Phase 1)
+    normalized_title VARCHAR(255),        -- 归一化书名 (去空格去特殊字符)
+    normalized_author VARCHAR(255),       -- 归一化作者 (去空格去特殊字符)
+    last_details_synced_at TIMESTAMP,     -- 详情页最后同步深度抓取时间
+    
+    updated_at TIMESTAMP DEFAULT NOW(),   -- 最后数据更新时间
     created_at TIMESTAMP DEFAULT NOW(),   -- 首次入库时间
-    UNIQUE(platform, book_url)            -- 防止重复
+    UNIQUE(platform, external_id)         -- 优化的联合唯一键
+);
+
+-- 书籍数值变动快照表 (用于趋势分析 & 曲线绘制)
+CREATE TABLE IF NOT EXISTS book_snapshots (
+    id SERIAL PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    reads BIGINT,
+    rating DECIMAL(3, 1),
+    review_count INTEGER,
+    snapshot_date DATE DEFAULT CURRENT_DATE, -- 记录发生的日期 (用于统计去重)
+    scraped_at TIMESTAMP DEFAULT NOW()
+);
+
+-- 书籍排行榜快照表 (支持一书多榜，多日期追溯)
+CREATE TABLE IF NOT EXISTS book_rankings (
+    id SERIAL PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    platform VARCHAR(50) NOT NULL,
+    category VARCHAR(100) NOT NULL,          -- 榜单细分名
+    rank_order INTEGER NOT NULL,            -- 榜单物理位置
+    ranking_date DATE DEFAULT CURRENT_DATE, -- 榜单日期
+    captured_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(book_id, category, ranking_date)
 );
 
 -- Tag 映射规则表
 CREATE TABLE IF NOT EXISTS tag_rules (
     id SERIAL PRIMARY KEY,
-    standard_tag VARCHAR(50) UNIQUE NOT NULL,  -- 标准Tag名
-    keywords TEXT[] NOT NULL,              -- 匹配关键词列表
+    standard_tag VARCHAR(50) UNIQUE NOT NULL, 
+    keywords TEXT[] NOT NULL,
     created_at TIMESTAMP DEFAULT NOW()
 );
 
--- 索引
-CREATE INDEX idx_platform_category ON books(platform, category);
-CREATE INDEX idx_external_id ON books(external_id);
-CREATE INDEX idx_reads ON books(reads DESC);
-CREATE INDEX idx_standard_tags ON books USING GIN(standard_tags); -- GIN索引加速数组查询
+-- 核心索引 (生产级性能基石)
+CREATE INDEX IF NOT EXISTS idx_books_platform_ext ON books(platform, external_id);
+CREATE INDEX IF NOT EXISTS idx_books_normalized_title ON books(normalized_title);
+CREATE INDEX IF NOT EXISTS idx_books_normalized_author ON books(normalized_author);
+CREATE INDEX IF NOT EXISTS idx_books_standard_tags ON books USING GIN(standard_tags);
+CREATE INDEX IF NOT EXISTS idx_snapshots_lookup ON book_snapshots(book_id, snapshot_date);
+CREATE INDEX IF NOT EXISTS idx_rankings_lookup ON book_rankings(platform, category, ranking_date);
+CREATE INDEX IF NOT EXISTS idx_rankings_order ON book_rankings(rank_order);
 
 -- 预插入21个通用Tag规则
 INSERT INTO tag_rules (standard_tag, keywords) VALUES

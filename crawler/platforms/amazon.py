@@ -110,7 +110,7 @@ class AmazonCrawler(BaseCrawler):
         return BrowserConfig(
             browser_type="chromium",
             headless=BROWSER_CONFIG.get("headless", True),
-            use_managed_browser=True,
+            use_managed_browser=False,
             enable_stealth=True,
             java_script_enabled=True,
             user_agent=ua,
@@ -277,7 +277,7 @@ class AmazonCrawler(BaseCrawler):
             title_match = re.search(r'#\s*(.*?)\n', md)
             if title_match:
                 title = self.cleanup_title(title_match.group(1))
-
+        
         if not title or "Something went wrong" in title or "Robot Check" in title:
             return None
 
@@ -310,7 +310,6 @@ class AmazonCrawler(BaseCrawler):
         author = ""
         if js_res and isinstance(js_res, dict):
             author = js_res.get("author") or ""
-            # 清洗作者信息 (例如 "by AuthorName (Author)")
             author = re.sub(r'^by\s+', '', author, flags=re.IGNORECASE).strip()
             author = author.split('(')[0].strip()
 
@@ -322,14 +321,13 @@ class AmazonCrawler(BaseCrawler):
             a_match = re.search(r'by\s+([A-Z][A-Za-z.\s]{2,40})', md[:20000])
             if a_match: author = a_match.group(1).strip()
 
-        # 提取 Description (增强版)
+        # 提取 Description
         description = ""
         desc_markers = ["Product description", "Book description", "Editorial Reviews"]
         for marker in desc_markers:
             idx = md.find(marker)
             if idx != -1:
                 content = md[idx+len(marker):].strip()
-                # 截断后续无关章节
                 stop_markers = ["Product details", "About the author", "Customer reviews", "Editorial Reviews"]
                 first_stop = 3500
                 for sm in stop_markers:
@@ -340,21 +338,17 @@ class AmazonCrawler(BaseCrawler):
                 if len(description) > 100:
                     break
 
-        # 提取 Original Tags (面包屑或分类排名)
         original_tags = []
-        # 1. 尝试从面包屑提取
         bc_match = re.search(r'Kindle Store\s*[›>]\s*Kindle eBooks\s*[›>]\s*(.*)', md)
         if bc_match:
             tags = [t.strip() for t in re.split(r'[›>]', bc_match.group(1)) if t.strip()]
             original_tags.extend(tags)
         
-        # 2. 尝试从 Best Sellers Rank 提取
         rank_sections = re.findall(r'#\d+ in ([\w\s&,]+)\s*\(', md)
         for rs in rank_sections:
             if rs.strip() not in original_tags:
                 original_tags.append(rs.strip())
 
-        # 使用 TagMatcher 生成标准标签
         standard_tags = []
         if description or original_tags:
             standard_tags = TagMatcher.match([title, description] + original_tags)
@@ -363,7 +357,7 @@ class AmazonCrawler(BaseCrawler):
             "platform": self.platform, "external_id": asin, "title": title, "author": author,
             "book_url": f"https://www.amazon.com/dp/{asin}", "category": category_str, "description": description,
             "rating": rating, "review_count": review_count, "cover_url": cover_url,
-            "status": "Completed", "chapters": 0,
+            "status": "Completed", "chapters": 0, "reads": 0,
             "original_tags": list(set(original_tags)),
             "standard_tags": standard_tags
         }

@@ -39,12 +39,14 @@ async def sync_all_rankings(target_platforms=None):
     for name, CrawlerClass in platforms:
         try:
             print(f"\n🔹 正在处理 {name} 排行榜...")
-            # 统一使用 run_rankings() 接口，该接口已在各个爬虫类中实现
             crawler = CrawlerClass()
             
-            # 部分爬虫可能需要 await 初始化（如果在 __init__ 中没做的话）
-            # 当前结构下 run_rankings() 内部已包含初始化逻辑
-            await crawler.run_rankings()
+            # 兼容性处理：如果爬虫没有专门的 run_rankings，则回退到通用的 run()
+            if hasattr(crawler, 'run_rankings'):
+                await crawler.run_rankings()
+            else:
+                await crawler.run()
+                
             print(f"✅ {name} 同步完成")
             
             # 给操作系统一点时间回收资源 (防止 Windows Pipe 忙碌)

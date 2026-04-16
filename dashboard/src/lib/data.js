@@ -230,8 +230,11 @@ export const getBooks = cache(async (params = {}) => {
                 ].includes(tag);
                 
                 if (isBigCategoryOnly && !hasSeparator) {
-                    if (platform === 'moboreader' && tag === 'Genres') {
-                        whereParts.push(`(category NOT ILIKE '%-%')`);
+                    if (tag === 'Genres') {
+                        // 🛡️ 跨平台 Genres 大分类兼容处理
+                        // Joyread/Moboreader/Wattpad/Epub -> Genres-
+                        // GoodNovel -> Novels- 或 Short Stories-
+                        whereParts.push(`(category ILIKE 'Genres-%' OR category ILIKE 'Novels-%' OR category ILIKE 'Short Stories-%')`);
                     } else if (tag === 'Categories' && (platform === 'epub' || platform === 'galatea')) {
                         // For epub/galatea: 'Categories' represents the entire platform, don't filter by it
                     } else {
@@ -420,8 +423,20 @@ export const getBooks = cache(async (params = {}) => {
     // --- 核心查询构建 ---
     // 只有在明确处于排行榜模式且有 platform/tag 数据支撑时，才切换到关联查询 (r.category)
     // 额外检查：只有特定平台强制使用 book_rankings 表进行精确的时序排名追溯
-    const platformSupportsRankingsTable = ['wattpad', 'goodnovel', 'dreame', 'moboreader', 'joyread', 'epub', 'galatea'].includes(platform);
-    const isRankingsMode = (platform && tag && platformSupportsRankingsTable && (effectiveSortField === 'rank_order' || tag.toLowerCase().includes('rank') || tag.toLowerCase().includes('hot')));
+    const platformSupportsRankingsTable = ['wattpad', 'goodnovel', 'moboreader', 'joyread', 'epub', 'galatea'].includes(platform);
+    // 🛡️ 修复：isRankingsMode 只依据 tag 内容判断，不再因 defaultSort=rank_order 误触发
+    // 原 effectiveSortField === 'rank_order' 条件会把 Dreame Genres 也判为 Rankings 模式
+    // 导致 JOIN book_rankings，而 Genres 数据不在 book_rankings 表里，返回 0 条
+    // dreame 暂时排除：其 book_rankings 为空（历史数据只在 books 表），下次爬虫跑后自动补全
+    const isRankingCategoryTag = tag && (
+        tag.toLowerCase().includes('rank') ||
+        tag.toLowerCase().includes('hot') ||
+        tag.toLowerCase().includes('most sold') ||
+        tag.toLowerCase().includes('most read') ||
+        tag.toLowerCase().includes('most tipped') ||
+        tag.toLowerCase().includes('top lists')
+    );
+    const isRankingsMode = (platform && tag && platformSupportsRankingsTable && isRankingCategoryTag);
     
     let fromClause = 'books b';
     // 基础字段选择
@@ -456,7 +471,7 @@ export const getBooks = cache(async (params = {}) => {
         fromClause += ` LEFT JOIN LATERAL (
             SELECT reads as h_reads, review_count as h_review_count, rating as h_rating, scraped_at as h_scraped_at
             FROM book_snapshots 
-            WHERE book_id = b.id AND scraped_at <= (SELECT MAX(scraped_at) FROM book_snapshots) - INTERVAL '${selectedInterval}'
+            WHERE book_id = b.id AND scraped_at <= NOW() - INTERVAL '${selectedInterval}'
             ORDER BY scraped_at DESC LIMIT 1
         ) h ON true`;
 
@@ -519,7 +534,7 @@ export const getBooks = cache(async (params = {}) => {
             LIMIT $${lIdx} OFFSET $${oIdx}
         `;
     } else {
-        const orderByField = effectiveSortField === 'dynamic_trend_rate'
+        const orderByField = (effectiveSortField === 'dynamic_trend_rate')
             ? 'dynamic_trend_rate'
             : (effectiveSortField === 'external_id' 
                 ? `CAST(NULLIF(b.external_id, '') AS NUMERIC)` 

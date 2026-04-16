@@ -45,21 +45,25 @@ class BaseCrawler:
         
     def _get_default_browser_config(self) -> BrowserConfig:
         """
-    生成标准化的 Ghost 模式浏览器配置
-
-    关键设计：
-    - use_managed_browser=True: 使用 Crawl4AI 托管的浏览器生命周期
-        - enable_stealth=True: 隐藏自动化特征
+        生成标准化的 Ghost 模式浏览器配置
         """
+        # 🛡️ 防御：如果代理导致连接失败，允许在子类中覆盖
+        proxy_url = BROWSER_CONFIG.get("proxy_url")
+        
         return BrowserConfig(
             browser_type="chromium",
-            headless=BROWSER_CONFIG.get("headless", True),
+            headless="new" if BROWSER_CONFIG.get("headless", True) else False,
             use_managed_browser=True,
             enable_stealth=True,
             java_script_enabled=True,
-            user_agent=BROWSER_CONFIG.get("user_agent"), # 🛡️ 防御：显式指定 UA
-            proxy=BROWSER_CONFIG.get("proxy_url") if BROWSER_CONFIG.get("proxy_url") else None,
-            extra_args=["--disable-blink-features=AutomationControlled"]
+            user_agent=BROWSER_CONFIG.get("user_agent"), 
+            proxy=proxy_url if proxy_url else None,
+            extra_args=[
+                "--disable-dev-shm-usage",
+                "--no-sandbox",
+                "--disable-setuid-sandbox",
+                "--disable-gpu"
+            ]
         )
 
     async def run(self) -> int:
@@ -68,13 +72,14 @@ class BaseCrawler:
         """
         raise NotImplementedError("Subclasses must implement run()")
 
-    async def crawl_in_batches(self, items: List[Any], scrape_func, flush_func=None, concurrency: int = None) -> int:
+    async def crawl_in_batches(self, items: List[Any], scrape_func, flush_func=None, concurrency: int = None, use_browser: bool = True) -> int:
         """
         高性能并发抓取逻辑 - 浏览器复用 + 信号量并发控制
         
         :param items: 待处理的任务项列表
         :param scrape_func: 处理单个任务项的协程函数 (需要参数: crawler, item)
         :param flush_func: 自定义入库函数
+        :param use_browser: 是否启动浏览器。如果 scrape_func 使用 requests 等非浏览器方式，可设为 False。
         """
         total_saved = 0
         batch_data = []
@@ -133,10 +138,14 @@ class BaseCrawler:
             chunk_num = i // reboot_limit + 1
             total_chunks = (len(items) + reboot_limit - 1) // reboot_limit
             
-            logger.info(f"🔄 [{self.platform.upper()}] 启动新浏览器会话 (块 {chunk_num}/{total_chunks}), 处理 {len(chunk)} 个任务...")
-            
-            async with AsyncWebCrawler(config=self.browser_config) as crawler:
-                tasks = [semaphore_wrapper(crawler, item, i + j + 1) for j, item in enumerate(chunk)]
+            if use_browser:
+                logger.info(f"🔄 [{self.platform.upper()}] 启动新浏览器会话 (块 {chunk_num}/{total_chunks}), 处理 {len(chunk)} 个任务...")
+                async with AsyncWebCrawler(config=self.browser_config) as crawler:
+                    tasks = [semaphore_wrapper(crawler, item, i + j + 1) for j, item in enumerate(chunk)]
+                    await asyncio.gather(*tasks)
+            else:
+                logger.info(f"⚡ [{self.platform.upper()}] 使用非浏览器模式 (块 {chunk_num}/{total_chunks}), 处理 {len(chunk)} 个任务...")
+                tasks = [semaphore_wrapper(None, item, i + j + 1) for j, item in enumerate(chunk)]
                 await asyncio.gather(*tasks)
 
         # 最后清理缓冲区

@@ -19,6 +19,8 @@ const nextConfig = {
       { protocol: 'https', hostname: '*.wattpad.com' },
       { protocol: 'https', hostname: '*.media-amazon.com' },
       { protocol: 'https', hostname: '*.joyread.com' },
+      { protocol: 'https', hostname: 'image.epub.pub' },
+      { protocol: 'https', hostname: 'www.epub.pub' },
       {
         protocol: 'https',
         hostname: 'img.novelhit.monitor'

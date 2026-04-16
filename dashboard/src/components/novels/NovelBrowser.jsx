@@ -39,7 +39,7 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
     type: searchParams.get('type'),
     category: searchParams.get('cat'),
     time: searchParams.get('time') || 'Daily',
-    sort: searchParams.get('sort') || PLATFORMS[platform]?.defaultSort || 'reads',
+    sort: searchParams.get('sort') || (viewMode === 'trends' ? 'trends_rise' : (PLATFORMS[platform]?.defaultSort || 'reads')),
     order: searchParams.get('order') || null,
     status: searchParams.get('status') || 'all',
     updatedWithin: searchParams.get('updatedWithin') || (viewMode === 'trends' ? '7d' : 'all'),
@@ -161,12 +161,12 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
     updateParams({
       view: isTrends ? 'trends' : null,
       sort: isTrends ? 'trends_rise' : (PLATFORMS[platform]?.defaultSort || 'reads'),
-      order: isTrends ? null : filters.order, // 趋势模式下通常锁定默认排序方向
+      order: isTrends ? null : filters.order,
       updatedWithin: isTrends ? '7d' : 'all',
-      // 进入趋势模式时清空所有分类筛选
-      cat: isTrends ? null : filters.category,
-      genre: isTrends ? null : filters.genre,
-      type: isTrends ? null : filters.type,
+      // 保持分类筛选，除非是进入 Global 模式
+      cat: filters.category,
+      genre: filters.genre,
+      type: filters.type,
       page: '1'
     });
   };
@@ -289,7 +289,7 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
                   </div>
               )}
 
-              {viewMode === 'trends' && !isTagMode && platform !== 'global' ? (
+              {viewMode === 'trends' && !isTagMode ? (
                 <TrendsBoard books={books} platform={platform} isLoading={isLoading} trendType={filters.sort === 'trends_fall' ? 'fall' : 'rise'} />
               ) : (
                 <NovelGrid

@@ -111,7 +111,7 @@ jobs:
       - name: Run GoodNovel crawler
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'goodnovel' }}
         run: python crawler/main.py goodnovel
-        timeout-minutes: 30
+        timeout-minutes: 60
 
       - name: Run Dreame crawler
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'dreame' }}
@@ -128,7 +128,8 @@ jobs:
     name: "Phase 3 - Heavy Platforms (Amazon / Wattpad)"
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    needs: phase2-main  # 等第二阶段完成后再启动
+    needs: phase2-main
+    if: ${{ always() && !cancelled() }} # 确保即便第二阶段有失败，重型平台也尝试执行
 
     steps:
       - name: Checkout code
@@ -163,6 +164,16 @@ jobs:
         if: ${{ github.event.inputs.platform == '' || github.event.inputs.platform == 'wattpad' }}
         run: python crawler/main.py wattpad
         timeout-minutes: 60
+
+      - name: Upload Debug Artifacts on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawler-debug-logs
+          path: |
+            *.log
+            screenshots/
+          retention-days: 7
 
   # ── 第四阶段：发送通知 ─────────────────────────────────────
   notify:

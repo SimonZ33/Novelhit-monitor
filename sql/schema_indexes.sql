@@ -27,6 +27,10 @@ CREATE INDEX IF NOT EXISTS idx_standard_tags ON books USING GIN(standard_tags);
 CREATE INDEX IF NOT EXISTS idx_hot_books ON books(reads DESC, rating DESC) 
 WHERE reads > 100000;
 
+-- 9. Global 模式优化索引 (无 platform 前缀)
+CREATE INDEX IF NOT EXISTS idx_global_reads ON books(reads DESC);
+CREATE INDEX IF NOT EXISTS idx_normalized_title ON books(normalized_title);
+
 -- 分析表,更新统计信息
 ANALYZE books;
 ANALYZE tag_rules;
