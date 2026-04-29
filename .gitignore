@@ -27,6 +27,7 @@ out/
 build/
 dist/
 coverage/
+.npm-cache/
 
 # Environment Variables (Secrets)
 .env

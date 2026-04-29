@@ -70,7 +70,9 @@ CREATE INDEX IF NOT EXISTS idx_books_normalized_title ON books(normalized_title)
 CREATE INDEX IF NOT EXISTS idx_books_normalized_author ON books(normalized_author);
 CREATE INDEX IF NOT EXISTS idx_books_standard_tags ON books USING GIN(standard_tags);
 CREATE INDEX IF NOT EXISTS idx_snapshots_lookup ON book_snapshots(book_id, snapshot_date);
+CREATE INDEX IF NOT EXISTS idx_snapshots_scraped_lookup ON book_snapshots(book_id, scraped_at DESC);
 CREATE INDEX IF NOT EXISTS idx_rankings_lookup ON book_rankings(platform, category, ranking_date);
+CREATE INDEX IF NOT EXISTS idx_rankings_history_lookup ON book_rankings(book_id, category, ranking_date DESC);
 CREATE INDEX IF NOT EXISTS idx_rankings_order ON book_rankings(rank_order);
 
 -- 预插入21个通用Tag规则

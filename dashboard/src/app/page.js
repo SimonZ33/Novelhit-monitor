@@ -1,6 +1,5 @@
 import { Suspense } from 'react';
-import dynamic from 'next/dynamic';
-import { getBooks, getPlatforms } from '@/lib/data';
+import { getBooks } from '@/lib/data';
 import { PLATFORMS } from '@/utils/constants';
 import Loading from '@/components/common/Loading';
 
@@ -33,23 +32,17 @@ export default async function Home({ searchParams }) {
   const page = parseInt(params.page || '1');
 
   let initialBooks = { books: [], total: 0, limit: 30, offset: 0 };
-  let platforms = {};
 
   try {
-    const [booksRes, platformsRes] = await Promise.all([
-      getBooks({ 
-        platform: platform, 
-        tag: tag, 
-        dimension: dimension,
-        sort: sort, 
-        status: status,
-        limit: 30,
-        offset: (page - 1) * 30
-      }),
-      getPlatforms()
-    ]);
-    initialBooks = booksRes;
-    platforms = platformsRes;
+    initialBooks = await getBooks({
+      platform: platform,
+      tag: tag,
+      dimension: dimension,
+      sort: sort,
+      status: status,
+      limit: 30,
+      offset: (page - 1) * 30
+    });
   } catch (error) {
     console.error('Failed to fetch initial data for Home page:', error);
   }

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, startTransition, useContext, useEffect, useState } from 'react';
 
 const LanguageContext = createContext({
     language: 'en',
@@ -17,7 +17,9 @@ export function LanguageProvider({ children }) {
     useEffect(() => {
         const savedLang = localStorage.getItem('language');
         if (savedLang) {
-            setLanguage(savedLang);
+            startTransition(() => {
+                setLanguage(savedLang);
+            });
         }
     }, []);
 

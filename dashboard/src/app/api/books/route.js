@@ -7,6 +7,8 @@ export async function GET(request) {
     const params = {
         platform: searchParams.get('platform'),
         tag: searchParams.get('tag'),
+        type: searchParams.get('type'),
+        time: searchParams.get('time'),
         dimension: searchParams.get('dimension'),
         status: searchParams.get('status'),
         updatedWithin: searchParams.get('updatedWithin'), // 新增

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import ErrorBoundary from '@/components/common/ErrorBoundary';
 import { useRouter, usePathname, useSearchParams } from 'next/navigation';
@@ -11,7 +11,7 @@ import TrendsBoard from '@/components/novels/TrendsBoard';
 import TagSidebar from '@/components/common/TagSidebar';
 import { t } from '@/utils/locales';
 import Icons from '@/utils/icons';
-import { PAGE_SIZE, PLATFORMS, PLATFORM_CATEGORIES, SORT_OPTIONS } from '@/utils/constants';
+import { PAGE_SIZE, PLATFORMS, SORT_OPTIONS } from '@/utils/constants';
 import { useLanguage } from '../../context/LanguageContext';
 
 /**
@@ -71,6 +71,9 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       offset: viewMode === 'trends' ? 0 : (page - 1) * PAGE_SIZE,
     };
 
+  const [initialQuerySignature] = useState(() => JSON.stringify(queryParams));
+  const shouldUseInitialData = JSON.stringify(queryParams) === initialQuerySignature;
+
   const { data, isLoading, error } = useQuery({
     queryKey: ['books', queryParams],
     queryFn: async () => {
@@ -83,6 +86,7 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
       if (!json.success) throw new Error(json.error);
       return json.data;
     },
+    initialData: shouldUseInitialData ? initialBooks : undefined,
     staleTime: 30000,
     gcTime: 300000,
   });
@@ -112,14 +116,16 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
   }, [router, pathname, searchParams]);
 
   const handlePlatformChange = (newPlatform) => {
+    const targetPlatform = newPlatform || 'global';
+
     // 切换平台时，重置绝大多数筛选
     updateParams({
-      p: newPlatform,
+      p: targetPlatform,
       genre: null,
       type: null,
       cat: null,
       tag: null,
-      sort: PLATFORMS[newPlatform]?.defaultSort || 'reads',
+      sort: PLATFORMS[targetPlatform]?.defaultSort || 'reads',
       order: null, // 重置排序方向
       status: 'all',
       view: null, // 重要：切换平台默认回到 Grid 视图，避免 Trends 模式参数残留
@@ -227,6 +233,7 @@ export default function NovelBrowser({ initialBooks, initialPlatform = 'amazon' 
                   onFilterChange={handleFilterChange}
                   viewMode={viewMode}
                   onViewModeChange={handleViewModeChange}
+                  onPlatformChange={handlePlatformChange}
                 />
               )}
 

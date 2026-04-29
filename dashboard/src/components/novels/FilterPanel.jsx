@@ -6,7 +6,14 @@ import { useLanguage } from '../../context/LanguageContext';
  * 筛选面板 - 平台官方分类 + 排序 + 状态 + 时间
  * 通用 Tag 已移至右侧栏 TagSidebar
  */
-export default function FilterPanel({ currentPlatform, filters, onFilterChange, viewMode = 'grid', onViewModeChange }) {
+export default function FilterPanel({
+  currentPlatform,
+  filters,
+  onFilterChange,
+  viewMode = 'grid',
+  onViewModeChange,
+  onPlatformChange
+}) {
   const { language } = useLanguage();
   const categories = PLATFORM_CATEGORIES[currentPlatform] || [];
 
@@ -63,7 +70,7 @@ export default function FilterPanel({ currentPlatform, filters, onFilterChange, 
               <select
                 className="filter-select-pro"
                 value={currentPlatform || 'all'}
-                onChange={(e) => onViewModeChange && onViewModeChange(viewMode, e.target.value === 'all' ? null : e.target.value)}
+                onChange={(e) => onPlatformChange && onPlatformChange(e.target.value === 'all' ? null : e.target.value)}
               >
                 <option value="all">All Platforms</option>
                 {Object.values(PLATFORMS).filter(p => !p.isVirtual).map(p => (

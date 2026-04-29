@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { startTransition, useEffect, useState } from 'react'
 
 /**
  * 主题切换Hook 
@@ -12,10 +12,13 @@ export function useTheme() {
 
     // 初始化主题
     useEffect(() => {
-        setMounted(true)
         const savedTheme = localStorage.getItem('theme') || 'dark'
-        setTheme(savedTheme)
         document.documentElement.setAttribute('data-theme', savedTheme)
+
+        startTransition(() => {
+            setMounted(true)
+            setTheme(savedTheme)
+        })
     }, [])
 
     // 切换主题

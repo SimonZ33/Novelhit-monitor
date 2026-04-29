@@ -31,6 +31,10 @@ WHERE reads > 100000;
 CREATE INDEX IF NOT EXISTS idx_global_reads ON books(reads DESC);
 CREATE INDEX IF NOT EXISTS idx_normalized_title ON books(normalized_title);
 
+-- 10. 趋势/详情回溯查询索引
+CREATE INDEX IF NOT EXISTS idx_snapshots_scraped_lookup ON book_snapshots(book_id, scraped_at DESC);
+CREATE INDEX IF NOT EXISTS idx_rankings_history_lookup ON book_rankings(book_id, category, ranking_date DESC);
+
 -- 分析表,更新统计信息
 ANALYZE books;
 ANALYZE tag_rules;

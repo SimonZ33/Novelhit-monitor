@@ -119,8 +119,8 @@ export default function NovelDetail({ novel }) {
   return (
     <div className="novel-detail">
       {/* 返回链接 */}
-      <a 
-        href="/" 
+      <Link
+        href="/"
         onClick={handleBack} 
         className="back-link" 
         style={{ marginBottom: 'var(--spacing-lg)', cursor: 'pointer' }}
@@ -130,7 +130,7 @@ export default function NovelDetail({ novel }) {
           <polyline points="12 19 5 12 12 5"></polyline>
         </svg>
         {t('nav.backToList', language)}
-      </a>
+      </Link>
 
       <div className="detail-content-layout">
         {/* 左侧主内容区 */}

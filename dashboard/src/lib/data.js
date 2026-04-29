@@ -138,11 +138,12 @@ export const getBooks = cache(async (params = {}) => {
     const {
         platform,
         tag,
-        type,      
-        dimension, 
+        type,
+        dimension,
         status,
         updatedWithin, // 新增：时间跨度过滤
-        sort = '', 
+        sort = '',
+        order,
         limit = 50,
         offset = 0
     } = params;
@@ -352,6 +353,10 @@ export const getBooks = cache(async (params = {}) => {
         effectiveSortOrder = defaultSortOrder;
     }
 
+    if (order === 'asc' || order === 'desc') {
+        effectiveSortOrder = order.toUpperCase();
+    }
+
     // --- Global Aggregation Mode ---
     if (platform === 'global') {
         const globalDataQuery = `
@@ -397,7 +402,12 @@ export const getBooks = cache(async (params = {}) => {
         
         const globalRes = await safeQuery(globalDataQuery, [limit, offset]);
         const globalCountRes = await safeQuery(`
-            SELECT COUNT(DISTINCT normalized_title) FROM books
+            SELECT COUNT(*)
+            FROM (
+                SELECT normalized_title, normalized_author
+                FROM books
+                GROUP BY normalized_title, normalized_author
+            ) grouped_books
         `, []);
 
         const books = globalRes.rows.map(formatNovel);
